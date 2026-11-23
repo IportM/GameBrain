@@ -2,6 +2,28 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { AllenConnectivityExperiment } from "./allenApi";
 
+export const CONNECTIVITY_RESOLUTION_UM = 25;
+export const CONNECTIVITY_VOLUME_RESOLUTION_UM = 50;
+export const CONNECTIVITY_PREPARATION_VERSION = 3;
+
+export function nativeConnectivityMatchesSource(
+  native: { experiment_id?: number; source_resolution_um?: number },
+  source: { experiment_id?: number; resolution_um?: number },
+): boolean {
+  return native.experiment_id === source.experiment_id
+    && (native.source_resolution_um ?? 50) === source.resolution_um;
+}
+
+export function hasCurrentConnectivityQuality(root: string, id: number): boolean {
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(root, String(id), "web/manifest.json"), "utf8"));
+    return manifest.resolution_um === CONNECTIVITY_RESOLUTION_UM
+      && manifest.volume_resolution_um === CONNECTIVITY_VOLUME_RESOLUTION_UM
+      && manifest.preparation_version === CONNECTIVITY_PREPARATION_VERSION
+      && manifest.overlay_format === "png";
+  } catch { return false; }
+}
+
 export type DownloadedExperiment = {
   id: number;
   finishedAt: string;
@@ -52,7 +74,9 @@ export function readyExperiment(root: string, id: number): DownloadedExperiment 
       return cached.entry;
     }
     const manifest = JSON.parse(readFileSync(path, "utf8"));
-    if (manifest.experiment_id !== id || manifest.resolution_um !== 50) return null;
+    if (manifest.experiment_id !== id || ![25, 50].includes(manifest.resolution_um)) return null;
+    const overlayFormat = manifest.overlay_format ?? "webp";
+    if (overlayFormat !== "webp" && overlayFormat !== "png") return null;
     if (!Array.isArray(manifest.volume_shape) || manifest.volume_shape.length !== 3
       || !manifest.volume_shape.every((size: number) => Number.isSafeInteger(size) && size > 0)) return null;
     const volumeLength = manifest.volume_shape.reduce((a: number, b: number) => a * b, 1);
@@ -63,7 +87,7 @@ export function readyExperiment(root: string, id: number): DownloadedExperiment 
         if (!Number.isSafeInteger(count) || count <= 0) return null;
         const directory = resolve(web, "overlays", layer, plane);
         for (let index = 0; index < count; index += 1) {
-          if (!existsSync(resolve(directory, `${plane}-${String(index).padStart(3, "0")}.webp`))) return null;
+          if (!existsSync(resolve(directory, `${plane}-${String(index).padStart(3, "0")}.${overlayFormat}`))) return null;
         }
       }
     }

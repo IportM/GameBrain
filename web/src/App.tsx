@@ -16,6 +16,7 @@ import SliceComparison from "./SliceComparison";
 import ModalityAlignment, { SessionImport, modalityAlignmentConfirmed, type ModalitySession } from "./ModalityAlignment";
 import RegionTooltip from "./RegionTooltip";
 import ExperimentExplorerPanel from "./ExperimentExplorerPanel";
+import { hasPrimaryInjectionInRegion } from "./experimentFilter";
 import ConnectivityLibrary from "./ConnectivityLibrary";
 import { clearConnectivitySliceCache } from "./connectivitySliceCache";
 import type { DownloadedConnectivityExperiment } from "./data";
@@ -39,6 +40,7 @@ import {
 } from "./data";
 import {
   ATLAS_VOLUME_CENTER_MM,
+  MASK_VALUE_BY_REGION_ID,
   REGION_BY_ID,
   REGIONS,
   SLICE_PLANES,
@@ -77,9 +79,10 @@ import Workspace from "./Workspace";
 import { ImageWorkflow, WorkflowStatus, type ImageTask } from "./ImageWorkflow";
 import { useDialogFocus } from "./useDialogFocus";
 import { regionHoverDelay } from "./regionMeshPerformance";
+import { regionSelectionKey, shouldReleaseRegionSelection, updateRegionSelection, type Hemisphere, type SelectedRegion } from "./regionSelection";
 import { uploadFile } from "./uploadFile";
 import type { TaskProgress } from "./taskProgress";
-import { ChevronLeft, ChevronRight, Focus, LockKeyhole, MousePointer2, RotateCcw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Focus, LockKeyhole, MousePointer2, RotateCcw, Square, X } from "lucide-react";
 import {
   detailedAnnotationMaskUrl,
   detailedAnnotationOutlineUrl,
@@ -117,18 +120,23 @@ function majorRegionIdFor(structure: DetailedAnnotationStructure) {
   return [...structure.path].reverse().find((id) => MAJOR_REGION_IDS.has(id)) ?? null;
 }
 
-function formatMeasurement(value: number, language: "fr" | "en") {
-  return value.toLocaleString(language === "fr" ? "fr-FR" : "en-GB", { maximumSignificantDigits: 6 });
+function formatMeasurement(value: number) {
+  return value.toLocaleString("en-GB", { maximumSignificantDigits: 6 });
 }
 
 export default function App() {
-  const { t, language, setLanguage } = useI18n();
-  const formatValue = (value: number) => formatMeasurement(value, language);
+  const { t } = useI18n();
+  const formatValue = formatMeasurement;
   const [tooltipRegionId, setTooltipRegionId] = useState<number | null>(null);
   const [hoveredRegionId, setHoveredRegionId] = useState<number | null>(null);
   const [menuHoveredRegionId, setMenuHoveredRegionId] = useState<number | null>(null);
   const [lastInspectedRegionId, setLastInspectedRegionId] = useState<number | null>(null);
-  const [selectedRegionId, setSelectedRegionId] = useState<number | null>(null);
+  const [selectedRegions, setSelectedRegions] = useState<SelectedRegion[]>([]);
+  const [bilateralSelection, setBilateralSelection] = useState(false);
+  const [hoveredHemisphere, setHoveredHemisphere] = useState<Hemisphere>("right");
+  const primarySelection = selectedRegions.at(-1);
+  const selectedRegionId = primarySelection && !primarySelection.detailed ? primarySelection.id : null;
+  const selectedDetailedRegionId = primarySelection?.detailed ? primarySelection.id : null;
   const [isolatedRegionId, setIsolatedRegionId] = useState<number | null>(null);
   const [activePlane, setActivePlane] = useState<SlicePlane>("coronal");
   const [sliceResolution, setSliceResolution] = useState<SliceResolution>(25);
@@ -196,6 +204,17 @@ export default function App() {
   const [modalityTask, setModalityTask] = useState<"modality" | "session">("modality");
   const [modalityState, setModalityState] = useState<ModalityState>(INITIAL_MODALITY_STATE);
   const [imageUploadProgress, setImageUploadProgress] = useState<TaskProgress | null>(null);
+  const [stoppingTasks, setStoppingTasks] = useState(false);
+  const [serverTasksRunning, setServerTasksRunning] = useState(false);
+  const [stopTasksError, setStopTasksError] = useState<string | null>(null);
+  const uploadControllers = useRef(new Set<AbortController>());
+  const taskGeneration = useRef(0);
+  const uploadTaskFile = async (url: string, file: File, headers: Record<string, string>, onProgress: (progress: TaskProgress | null) => void) => {
+    const controller = new AbortController();
+    uploadControllers.current.add(controller);
+    try { return await uploadFile(url, file, headers, onProgress, controller.signal); }
+    finally { uploadControllers.current.delete(controller); }
+  };
   const [modalityUploadProgress, setModalityUploadProgress] = useState<TaskProgress | null>(null);
   const [activeModalityId, setActiveModalityId] = useState<string | null>(null);
   const [compareSlices, setCompareSlices] = useState(false);
@@ -243,19 +262,19 @@ export default function App() {
     return () => controller.abort();
   }, [connectivityState.finishedAt, connectivityState.nativeStatus, registrationState.finishedAt, connectivityOpen]);
   const [showAllenRegionColors, setShowAllenRegionColors] = useState(true);
-  const [showBrainOnly, setShowBrainOnly] = useState(true);
+  const [showBrainOnly, setShowBrainOnly] = useState(false);
   const [showImportedMask, setShowImportedMask] = useState(true);
   const [showImportedAnnotations, setShowImportedAnnotations] = useState(true);
   const [detailedAnnotations, setDetailedAnnotations] =
     useState<DetailedAnnotationManifest | null>(null);
   const [hoveredDetailedRegionId, setHoveredDetailedRegionId] = useState<number | null>(null);
-  const [selectedDetailedRegionId, setSelectedDetailedRegionId] = useState<number | null>(null);
   const [displayedDetailedRegionIds, setDisplayedDetailedRegionIds] = useState<Set<number>>(
     () => new Set(),
   );
   const [regionVisibilityMode, setRegionVisibilityMode] = useState(false);
   const [nativeSceneDetailedRegionId, setNativeSceneDetailedRegionId] = useState<number | null>(null);
   const activatedSubjectRevision = useRef<string | null>(null);
+  const showCompletedImport = useRef(false);
   const imageMenuRef = useRef<HTMLDetailsElement>(null);
   const sessionMenuRef = useRef<HTMLDetailsElement>(null);
   const regionExportListRef = useRef<HTMLDivElement>(null);
@@ -274,6 +293,7 @@ export default function App() {
     Object.fromEntries(REGIONS.map((region) => [region.id, true])),
   );
   const [isolationSnapshot, setIsolationSnapshot] = useState<{
+    isolatedRegions: SelectedRegion[];
     displayedDetailedRegionIds: Set<number>;
     regionVisibilityMode: boolean;
     visibility: Record<number, boolean>;
@@ -286,19 +306,32 @@ export default function App() {
   }, []);
 
   const hasRegionSelection = selectedRegionId !== null || selectedDetailedRegionId !== null;
-  const activeRegionId = hasRegionSelection
-    ? selectedRegionId
-    : menuHoveredRegionId ?? hoveredRegionId;
-  const sceneHoveredRegionId = hasRegionSelection
-    ? selectedRegionId
-    : slice3DMode === "clip"
-      ? menuHoveredRegionId ?? hoveredRegionId
-      : activeRegionId;
+  const sceneHoveredRegionId = menuHoveredRegionId ?? hoveredRegionId;
+  const activeRegionId = sceneHoveredRegionId ?? selectedRegionId;
   const activeRegion = activeRegionId === null ? null : REGION_BY_ID.get(activeRegionId) ?? null;
   const detailedStructureById = useMemo(
     () => new Map(detailedAnnotations?.structures.map((structure) => [structure.id, structure]) ?? []),
     [detailedAnnotations],
   );
+  const selectedIds = useMemo(() => new Set(selectedRegions.map((entry) => entry.id)), [selectedRegions]);
+  const selectedSideLabels = useMemo(() => {
+    const labels = new Map<number, string>();
+    for (const entry of selectedRegions) {
+      const side = entry.hemisphere === "left" ? "L" : entry.hemisphere === "right" ? "R" : "Both";
+      labels.set(entry.id, labels.has(entry.id) ? `${labels.get(entry.id)} / ${side}` : side);
+    }
+    return labels;
+  }, [selectedRegions]);
+  const selectedMajorRegionIds = useMemo(() => selectedRegions.filter((entry) => !entry.detailed).map((entry) => entry.id), [selectedRegions]);
+  const selectedDetailedStructures = useMemo(() => selectedRegions.filter((entry) => entry.detailed)
+    .filter((entry, index, entries) => entries.findIndex((other) => other.id === entry.id) === index)
+    .map((entry) => detailedStructureById.get(entry.id))
+    .filter((entry): entry is DetailedAnnotationStructure => Boolean(entry)), [selectedRegions, detailedStructureById]);
+  const selectedSliceHighlights = useMemo(() => selectedRegions.flatMap((entry) => {
+    const region = entry.detailed ? detailedStructureById.get(entry.id) : REGION_BY_ID.get(entry.id);
+    return region ? [{ maskValue: entry.detailed ? (region as DetailedAnnotationStructure).maskValue : MASK_VALUE_BY_REGION_ID[entry.id],
+      color: region.color, detailed: entry.detailed, hemisphere: entry.hemisphere }] : [];
+  }), [selectedRegions, detailedStructureById]);
   const inspectSceneRegion = useCallback((regionId: number | null) => {
     const structure = regionId === null ? null : detailedStructureById.get(regionId);
     setTooltipRegionId(structure ? majorRegionIdFor(structure) ?? regionId : regionId);
@@ -312,16 +345,17 @@ export default function App() {
     ),
     [detailedAnnotations],
   );
-  const activeDetailedRegionId = hasRegionSelection
-    ? selectedDetailedRegionId
-    : hoveredDetailedRegionId ?? selectedDetailedRegionId;
+  const activeDetailedRegionId = hoveredDetailedRegionId ?? (sceneHoveredRegionId === null ? selectedDetailedRegionId : null);
+  const hoveredDetailedRegion = hoveredDetailedRegionId === null ? null : detailedStructureById.get(hoveredDetailedRegionId) ?? null;
   const activeDetailedRegion = activeDetailedRegionId === null
     ? null
     : detailedStructureById.get(activeDetailedRegionId) ?? null;
   const nativeSceneDetailedRegion = nativeSceneDetailedRegionId === null
     ? null
     : detailedStructureById.get(nativeSceneDetailedRegionId) ?? null;
-  const detailRegion = activeDetailedRegion ?? activeRegion ?? (
+  const detailRegion = (selectedDetailedRegionId === null ? null : detailedStructureById.get(selectedDetailedRegionId))
+    ?? (selectedRegionId === null ? null : REGION_BY_ID.get(selectedRegionId))
+    ?? activeDetailedRegion ?? activeRegion ?? (
     lastInspectedRegionId === null ? null : REGION_BY_ID.get(lastInspectedRegionId) ?? null
   );
   const selectedRegion =
@@ -344,12 +378,8 @@ export default function App() {
   const visibleExperiments = useMemo(() => {
     if (!experimentFilterRegion) return coloredExperimentCatalogue;
     if (experimentFilterId === null) return [];
-    return coloredExperimentCatalogue.filter((experiment) => (
-      [experiment.primaryStructure.id, ...experiment.injectionStructures.map((structure) => structure.id)]
-        .some((id) => id === experimentFilterId || (
-          id !== null && detailedStructureById.get(id)?.path.includes(experimentFilterId)
-        ))
-    ));
+    return coloredExperimentCatalogue.filter((experiment) =>
+      hasPrimaryInjectionInRegion(experiment, experimentFilterId, detailedStructureById));
   }, [coloredExperimentCatalogue, experimentFilterRegion, experimentFilterId, detailedStructureById]);
 
   useEffect(() => {
@@ -413,12 +443,6 @@ export default function App() {
       .filter((structure): structure is DetailedAnnotationStructure => Boolean(structure)),
     [detailedStructureById, displayedDetailedRegionIds],
   );
-  const treeDisplayedRegionIds = useMemo(() => regionVisibilityMode
-    ? new Set([
-        ...displayedDetailedRegionIds,
-        ...REGIONS.filter((region) => visibility[region.id]).map((region) => region.id),
-      ])
-    : new Set<number>(), [displayedDetailedRegionIds, regionVisibilityMode, visibility]);
   const activeSlice = SLICE_PLANES[activePlane];
   const activeModality = activeModalityId === null
     ? null
@@ -430,7 +454,8 @@ export default function App() {
     && loadedModalitySlice?.key === activeModalitySliceKey
     ? loadedModalitySlice.data
     : null;
-  const measuredRegionId = selectedDetailedRegionId ?? selectedRegionId;
+  const measuredRegionId = viewerSource === "subject" && primarySelection?.hemisphere && primarySelection.hemisphere !== "both"
+    ? null : selectedDetailedRegionId ?? selectedRegionId;
   const modalityWindow = useMemo<[number, number]>(
     () => [modalityMin, modalityMax],
     [modalityMax, modalityMin],
@@ -461,11 +486,11 @@ export default function App() {
     ));
   }, [allenRegistrationState.nativeRegionIds, detailedAnnotations]);
   const filteredExportRegions = useMemo(() => {
-    const query = regionExportSearch.trim().toLocaleLowerCase("fr");
+    const query = regionExportSearch.trim().toLocaleLowerCase("en");
     if (!query) return exportableRegions;
     return exportableRegions.filter((structure) => (
       `${structure.name} ${structure.acronym} ${structure.id}`
-        .toLocaleLowerCase("fr")
+        .toLocaleLowerCase("en")
         .includes(query)
     ));
   }, [exportableRegions, regionExportSearch]);
@@ -475,10 +500,8 @@ export default function App() {
       setNativeSceneDetailedRegionId(null);
       return;
     }
-    const targetId = hasRegionSelection
-      ? selectedDetailedRegionId
-      : hoveredDetailedRegionId ?? selectedDetailedRegionId;
-    if (targetId === null || hasRegionSelection || hoveredDetailedRegionId === null) {
+    const targetId = hoveredDetailedRegionId ?? (sceneHoveredRegionId === null ? selectedDetailedRegionId : null);
+    if (targetId === null || hoveredDetailedRegionId === null) {
       setNativeSceneDetailedRegionId(targetId);
       return;
     }
@@ -491,7 +514,7 @@ export default function App() {
       setNativeSceneDetailedRegionId(targetId);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [allenRegistrationState.finishedAt, hasRegionSelection, hoveredDetailedRegionId, selectedDetailedRegionId, viewerSource]);
+  }, [allenRegistrationState.finishedAt, hoveredDetailedRegionId, selectedDetailedRegionId, sceneHoveredRegionId, viewerSource]);
   const sliceAnnotationsEnabled =
     viewerSource === "allen" || (viewerSource === "subject" && subjectAnnotationsAvailable);
   const sliceIndexes = sliceIndexesBySource[viewerSource];
@@ -541,9 +564,23 @@ export default function App() {
     setHoveredDetailedRegionId(null);
     const detailedSelectionAvailable = viewerSource === "allen" || subjectAnnotationsAvailable;
     if (!detailedSelectionAvailable) {
-      setSelectedDetailedRegionId(null);
+      setSelectedRegions((current) => current.some((entry) => entry.detailed) ? current.filter((entry) => !entry.detailed) : current);
     }
   }, [activePlane, sliceIndex, sliceResolution, subjectAnnotationsAvailable, viewerSource]);
+  useEffect(() => {
+    if (viewerSource === "subject") {
+      setSelectedRegions((current) => current.some((entry) => entry.hemisphere && entry.hemisphere !== "both")
+        ? current.filter((entry) => !entry.hemisphere || entry.hemisphere === "both") : current);
+    }
+  }, [viewerSource]);
+  useEffect(() => {
+    if (viewerSource !== "subject" || !isolationSnapshot?.isolatedRegions.some((entry) => entry.hemisphere && entry.hemisphere !== "both")) return;
+    setWholeBrainVisible(isolationSnapshot.wholeBrainVisible);
+    setVisibility(isolationSnapshot.visibility);
+    setDisplayedDetailedRegionIds(isolationSnapshot.displayedDetailedRegionIds);
+    setRegionVisibilityMode(isolationSnapshot.regionVisibilityMode);
+    setIsolationSnapshot(null);
+  }, [viewerSource, isolationSnapshot]);
 
   useEffect(() => {
     const closeImageMenu = (event: PointerEvent) => {
@@ -557,6 +594,7 @@ export default function App() {
       if (event.key === "Escape") {
         for (const menu of [imageMenuRef.current, sessionMenuRef.current]) {
           if (!menu?.open) continue;
+          event.preventDefault();
           menu.removeAttribute("open");
           menu.querySelector("summary")?.focus();
         }
@@ -570,8 +608,7 @@ export default function App() {
     };
   }, []);
 
-  const selectRegion = useCallback((regionId: number | null) => {
-    setSelectedDetailedRegionId(null);
+  const selectRegion = useCallback((regionId: number | null, additive = false, hemisphere = hoveredHemisphere) => {
     setHoveredDetailedRegionId(null);
     setHoveredRegionId(null);
     setMenuHoveredRegionId(null);
@@ -579,28 +616,28 @@ export default function App() {
       setVisibility((current) => ({ ...current, [regionId]: true }));
       setLastInspectedRegionId(regionId);
     }
-    setSelectedRegionId((current) => (current === regionId ? null : regionId));
-  }, []);
+    if (regionId !== null) setHoveredHemisphere(hemisphere);
+    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: false, hemisphere: viewerSource === "allen" && !bilateralSelection ? hemisphere : "both" }, additive));
+  }, [bilateralSelection, hoveredHemisphere, viewerSource]);
 
-  const hoverRegionFromViewer = useCallback((regionId: number | null) => {
-    if (hasRegionSelection) return;
+  const hoverRegionFromViewer = useCallback((regionId: number | null, hemisphere?: Hemisphere) => {
     if (regionId !== null) {
+      if (hemisphere) setHoveredHemisphere(hemisphere);
       setLastInspectedRegionId(regionId);
     }
     setHoveredRegionId(regionId);
-  }, [hasRegionSelection]);
+  }, []);
 
-  const hoverDetailedRegion = useCallback((regionId: number | null) => {
-    if (hasRegionSelection) return;
+  const hoverDetailedRegion = useCallback((regionId: number | null, hemisphere?: Hemisphere) => {
+    if (regionId !== null && hemisphere) setHoveredHemisphere(hemisphere);
     setHoveredDetailedRegionId(regionId);
-  }, [hasRegionSelection]);
+  }, []);
 
-  const selectDetailedRegion = useCallback((regionId: number | null) => {
-    const next = selectedDetailedRegionId === regionId ? null : regionId;
-    const structure = next === null ? null : detailedStructureById.get(next) ?? null;
+  const selectDetailedRegion = useCallback((regionId: number | null, additive = false, hemisphere = hoveredHemisphere) => {
+    const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
     const majorRegionId = structure ? majorRegionIdFor(structure) : null;
-    setSelectedDetailedRegionId(next);
-    setSelectedRegionId(null);
+    if (regionId !== null) setHoveredHemisphere(hemisphere);
+    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: true, hemisphere: viewerSource === "allen" && !bilateralSelection ? hemisphere : "both" }, additive));
     setHoveredRegionId(null);
     setHoveredDetailedRegionId(null);
     setMenuHoveredRegionId(null);
@@ -609,7 +646,7 @@ export default function App() {
       setVisibility((visibilityState) => ({ ...visibilityState, [majorRegionId]: true }));
       setLastInspectedRegionId(majorRegionId);
     }
-  }, [detailedStructureById, selectedDetailedRegionId]);
+  }, [detailedStructureById, bilateralSelection, hoveredHemisphere, viewerSource]);
 
   const hoverMajorRegionFromNativeScene = useCallback((regionId: number | null) => {
     const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
@@ -617,46 +654,25 @@ export default function App() {
     hoverRegionFromViewer(structure ? majorRegionIdFor(structure) : null);
   }, [detailedStructureById, hoverRegionFromViewer]);
 
-  const selectMajorRegionFromNativeScene = useCallback((regionId: number | null) => {
+  const selectMajorRegionFromNativeScene = useCallback((regionId: number | null, additive = false, hemisphere?: Hemisphere) => {
     const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
-    selectRegion(structure ? majorRegionIdFor(structure) : null);
+    selectRegion(structure ? majorRegionIdFor(structure) : null, additive, hemisphere);
   }, [detailedStructureById, selectRegion]);
 
-  const selectDetailedRegionFromTree = useCallback((structure: DetailedAnnotationStructure) => {
-    if (selectedDetailedRegionId === structure.id) {
-      setSelectedDetailedRegionId(null);
-      setSelectedRegionId(null);
-      setHoveredDetailedRegionId(null);
-      setHoveredRegionId(null);
-      setMenuHoveredRegionId(null);
-      setIsolatedRegionId(null);
-      return;
-    }
-    const majorRegionId = majorRegionIdFor(structure);
-    setSelectedDetailedRegionId(structure.id);
-    setHoveredDetailedRegionId(null);
-    setHoveredRegionId(null);
-    setMenuHoveredRegionId(null);
-    setIsolatedRegionId(null);
-    setSelectedRegionId(null);
-    if (majorRegionId !== null) {
-      setVisibility((current) => ({ ...current, [majorRegionId]: true }));
-      setLastInspectedRegionId(majorRegionId);
-    }
-  }, [selectedDetailedRegionId]);
+  const selectDetailedRegionFromTree = useCallback((structure: DetailedAnnotationStructure, additive = false, hemisphere: Hemisphere = "both") => {
+    selectDetailedRegion(structure.id, additive, hemisphere);
+  }, [selectDetailedRegion]);
 
-  const hoverDetailedRegionFromTree = useCallback((structure: DetailedAnnotationStructure | null) => {
+  const hoverDetailedRegionFromTree = useCallback((structure: DetailedAnnotationStructure | null, hemisphere: Hemisphere = "both") => {
     if (structure === null) {
       setHoveredDetailedRegionId(null);
       setMenuHoveredRegionId(null);
       return;
     }
-    if (hasRegionSelection) {
-      return;
-    }
+    setHoveredHemisphere(hemisphere);
     setHoveredDetailedRegionId(structure.id);
     setMenuHoveredRegionId(majorRegionIdFor(structure));
-  }, [hasRegionSelection]);
+  }, []);
 
   const inspectConnectivity = useCallback((inspection: ConnectivityInspection | null) => {
     if (connectivityPinnedInspection !== null) {
@@ -719,46 +735,6 @@ export default function App() {
     setIsolationSnapshot(null);
   }, []);
 
-  const toggleDisplayedDetailedRegion = useCallback((structure: DetailedAnnotationStructure) => {
-    if (!regionVisibilityMode) {
-      setRegionVisibilityMode(true);
-      setWholeBrainVisible(false);
-      setVisibility(Object.fromEntries(
-        REGIONS.map((region) => [region.id, region.id === structure.id]),
-      ));
-      setDisplayedDetailedRegionIds(
-        MAJOR_REGION_IDS.has(structure.id) ? new Set() : new Set([structure.id]),
-      );
-      return;
-    }
-    if (MAJOR_REGION_IDS.has(structure.id)) {
-      const willBeVisible = !visibility[structure.id];
-      const hasAnotherMajorRegion = REGIONS.some(
-        (region) => region.id !== structure.id && visibility[region.id],
-      );
-      if (!willBeVisible && !hasAnotherMajorRegion && displayedDetailedRegionIds.size === 0) {
-        restoreWholeBrainDisplay();
-        return;
-      }
-      setVisibility((current) => ({ ...current, [structure.id]: willBeVisible }));
-      return;
-    }
-    if (
-      displayedDetailedRegionIds.has(structure.id) &&
-      displayedDetailedRegionIds.size === 1 &&
-      !REGIONS.some((region) => visibility[region.id])
-    ) {
-      restoreWholeBrainDisplay();
-      return;
-    }
-    setDisplayedDetailedRegionIds((current) => {
-      const next = new Set(current);
-      if (next.has(structure.id)) next.delete(structure.id);
-      else next.add(structure.id);
-      return next;
-    });
-  }, [displayedDetailedRegionIds, regionVisibilityMode, restoreWholeBrainDisplay, visibility]);
-
   const toggleWholeBrain = () => {
     if (!wholeBrainVisible) {
       restoreWholeBrainDisplay();
@@ -777,11 +753,11 @@ export default function App() {
       setIsolationSnapshot(null);
       return;
     }
-    const target = selectedDetailedRegion ?? selectedRegion;
-    if (!target) {
+    if (selectedRegions.length === 0) {
       return;
     }
     setIsolationSnapshot({
+      isolatedRegions: [...selectedRegions],
       displayedDetailedRegionIds: new Set(displayedDetailedRegionIds),
       regionVisibilityMode,
       visibility: { ...visibility },
@@ -791,59 +767,51 @@ export default function App() {
     setRegionVisibilityMode(true);
     setIsolatedRegionId(null);
     setVisibility(Object.fromEntries(
-      REGIONS.map((region) => [region.id, region.id === target.id]),
+      REGIONS.map((region) => [region.id, selectedIds.has(region.id)]),
     ));
     setDisplayedDetailedRegionIds(
-      MAJOR_REGION_IDS.has(target.id) ? new Set() : new Set([target.id]),
+      new Set(selectedRegions.filter((entry) => !MAJOR_REGION_IDS.has(entry.id)).map((entry) => entry.id)),
     );
   };
 
-  const hideSelectedRegion = () => {
-    const target = selectedDetailedRegion ?? selectedRegion;
-    if (!target) {
-      return;
-    }
-    if (MAJOR_REGION_IDS.has(target.id)) {
-      setVisibility((current) => ({ ...current, [target.id]: false }));
-    }
-    setDisplayedDetailedRegionIds((current) => {
-      const next = new Set(current);
-      next.delete(target.id);
-      return next;
-    });
+  const clearSelectedRegion = useCallback(() => {
     setHoveredRegionId(null);
     setMenuHoveredRegionId(null);
-    setSelectedRegionId(null);
+    setSelectedRegions([]);
     setHoveredDetailedRegionId(null);
-    setSelectedDetailedRegionId(null);
     setIsolatedRegionId(null);
-  };
+  }, []);
 
-  const clearSelectedRegion = () => {
-    setHoveredRegionId(null);
-    setMenuHoveredRegionId(null);
-    setSelectedRegionId(null);
-    setHoveredDetailedRegionId(null);
-    setSelectedDetailedRegionId(null);
-    setIsolatedRegionId(null);
-  };
+  useEffect(() => {
+    if (!hasRegionSelection) return;
+    const release = (event: KeyboardEvent) => {
+      const editing = event.target instanceof HTMLElement && Boolean(event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])"));
+      if (!shouldReleaseRegionSelection(event, editing, Boolean(document.querySelector("[role='dialog'], [role='menu']")))) return;
+      event.preventDefault();
+      clearSelectedRegion();
+    };
+    document.addEventListener("keydown", release);
+    return () => document.removeEventListener("keydown", release);
+  }, [clearSelectedRegion, hasRegionSelection]);
 
   const resetRegionDisplay = () => {
+    setBilateralSelection(false);
+    setHoveredHemisphere("right");
     setWholeBrainVisible(true);
     setVisibility(Object.fromEntries(REGIONS.map((region) => [region.id, true])));
     setHoveredRegionId(null);
     setMenuHoveredRegionId(null);
     setLastInspectedRegionId(null);
-    setSelectedRegionId(null);
+    setSelectedRegions([]);
     setIsolatedRegionId(null);
     setHoveredDetailedRegionId(null);
-    setSelectedDetailedRegionId(null);
     setDisplayedDetailedRegionIds(new Set());
     setRegionVisibilityMode(false);
     setIsolationSnapshot(null);
   };
 
   const resetWorkspaceDisplay = () => {
+    setShowBrainOnly(false);
     const centeredAllenIndexes = Object.fromEntries(
       SLICE_PLANE_ORDER.map((plane) => [plane, Math.floor(sliceCount(plane, 25) / 2)]),
     ) as Record<SlicePlane, number>;
@@ -914,6 +882,8 @@ export default function App() {
     || registrationState.status === "running" || allenRegistrationState.status === "running"
     || modalityState.status === "uploading" || connectivityState.nativeStatus === "running";
   const imageWorkflow = (active: ImageTask) => <ImageWorkflow
+    stoppedTasks={{ image: registrationState.message === "Stopped by user", atlas: allenRegistrationState.message === "Stopped by user",
+      modalities: modalityState.message === "Stopped by user", connectivity: connectivityState.nativeMessage === "Stopped by user" }}
     active={active} hasImage={registrationState.hasViewerAssets} hasRegions={subjectAnnotationsAvailable}
     hasExperiment={connectivityState.hasViewerAssets}
     modalityCount={modalityState.modalities.length} nativeConnectivity={connectivityState.hasNativeViewerAssets}
@@ -929,6 +899,47 @@ export default function App() {
     setConnectivityOpen(false);
     setRegionExportOpen(false);
   }, []);
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const response = await fetch("/api/tasks/status", { cache: "no-store" });
+        if (!response.ok) return;
+        const payload = await response.json() as { running: boolean };
+        if (!cancelled) setServerTasksRunning(payload.running);
+      } catch { /* The existing dialogs report server connectivity errors. */ }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
+  const stopAllTasks = async () => {
+    if (stoppingTasks) return;
+    setStoppingTasks(true);
+    setStopTasksError(null);
+    taskGeneration.current += 1;
+    showCompletedImport.current = false;
+    for (const controller of uploadControllers.current) controller.abort();
+    const pendingRegionUrls = viewerSource === "subject"
+      ? [...new Set([...selectedDetailedStructures, ...scenePersistentDetailedRegions, ...(nativeSceneDetailedRegion ? [nativeSceneDetailedRegion] : [])].map((region) => subjectAllenDetailedRegionUrl(region.id, allenRegistrationState.finishedAt)))] : [];
+    setNativeSceneDetailedRegionId(null);
+    setTooltipRegionId(null);
+    resetRegionDisplay();
+    try {
+      const response = await fetch("/api/tasks/cancel", { method: "DELETE" });
+      const payload = await response.json() as { message?: string; image: RegistrationState; registration: AllenRegistrationState; connectivity: ConnectivityState; modalities: ModalityState };
+      if (!response.ok) throw new Error(payload.message ?? "Could not stop active tasks");
+      if (pendingRegionUrls.length) (await import("./AtlasScene")).clearRegionMeshCache(pendingRegionUrls);
+      setRegistrationState(payload.image);
+      setAllenRegistrationState(payload.registration);
+      setConnectivityState(payload.connectivity);
+      setModalityState(payload.modalities);
+      setServerTasksRunning(false);
+      setImageUploadProgress(null);
+      setModalityUploadProgress(null);
+    } catch (error) { setStopTasksError(error instanceof Error ? error.message : "Could not stop active tasks"); }
+    finally { setStoppingTasks(false); }
+  };
   useDialogFocus(registrationOpen ? "registration-title" : allenRegistrationOpen ? "allen-registration-title"
     : modalitiesOpen ? "modalities-title" : connectivityOpen ? "connectivity-title"
       : regionExportOpen ? "region-export-title" : null, closeTaskDialogs);
@@ -959,6 +970,7 @@ export default function App() {
 
   const handleSliceWheel = (event: WheelEvent<HTMLDivElement>) => {
     event.preventDefault();
+    if (event.ctrlKey) return;
     setHoveredRegionId(null);
     sliceWheelDelta.current += event.deltaY;
 
@@ -1100,6 +1112,7 @@ export default function App() {
               connectivityState.finishedAt,
               connectivityState.experimentId,
               connectivityState.nativeFinishedAt,
+              connectivityState.nativeViewerManifest?.overlay_format,
             ));
           }
           if (injectionVisible) {
@@ -1110,6 +1123,7 @@ export default function App() {
               connectivityState.finishedAt,
               connectivityState.experimentId,
               connectivityState.nativeFinishedAt,
+              connectivityState.nativeViewerManifest?.overlay_format,
             ));
           }
         }
@@ -1295,10 +1309,15 @@ export default function App() {
 
   useEffect(() => {
     const revision = registrationState.finishedAt;
+    if (registrationState.status === "failed") {
+      showCompletedImport.current = false;
+      return;
+    }
     if (!registrationState.hasViewerAssets || !revision || activatedSubjectRevision.current === revision) {
       return;
     }
     activatedSubjectRevision.current = revision;
+    setShowBrainOnly(false);
     setRegistrationFile(null);
     if (!registrationState.viewerManifest) {
       return;
@@ -1314,8 +1333,11 @@ export default function App() {
     }));
     resetRegionDisplay();
     setSlice3DMode("none");
-    setViewerSource("subject");
-  }, [registrationState.finishedAt, registrationState.hasViewerAssets, registrationState.viewerManifest]);
+    if (showCompletedImport.current) {
+      showCompletedImport.current = false;
+      setViewerSource("subject");
+    }
+  }, [registrationState.status, registrationState.finishedAt, registrationState.hasViewerAssets, registrationState.viewerManifest]);
 
   useEffect(() => {
     if (
@@ -1422,6 +1444,7 @@ export default function App() {
   }, [connectivityState.nativeStatus, connectivityState.status]);
 
   const startRegistration = async () => {
+    const generation = taskGeneration.current;
     if (!registrationFile) {
       return;
     }
@@ -1438,7 +1461,7 @@ export default function App() {
     setConnectivityVisible(false);
     setHoveredRegionId(null);
     setMenuHoveredRegionId(null);
-    setSelectedRegionId(null);
+    setSelectedRegions([]);
     setIsolatedRegionId(null);
     setRegistrationState((current) => ({
       ...current,
@@ -1447,14 +1470,18 @@ export default function App() {
       fileName: registrationFile.name,
     }));
     try {
-      const response = await uploadFile("/api/import/start", registrationFile,
+      showCompletedImport.current = true;
+      const response = await uploadTaskFile("/api/import/start", registrationFile,
         { "X-File-Name": encodeURIComponent(registrationFile.name) }, setImageUploadProgress);
       const nextState = await readImportResponse(response);
+      if (generation !== taskGeneration.current) return;
       setRegistrationState(nextState);
       if (!response.ok) {
         throw new Error(nextState.message);
       }
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
+      showCompletedImport.current = false;
       setRegistrationState((current) => ({
         ...current,
         status: "failed",
@@ -1466,6 +1493,7 @@ export default function App() {
   };
 
   const startAllenRegistration = async () => {
+    const generation = taskGeneration.current;
     setAllenRegistrationState((current) => ({
       ...current,
       status: "running",
@@ -1475,11 +1503,13 @@ export default function App() {
     try {
       const response = await fetch("/api/allen-registration/start", { method: "POST" });
       const nextState = await readAllenRegistrationResponse(response);
+      if (generation !== taskGeneration.current) return;
       setAllenRegistrationState(nextState);
       if (!response.ok) {
         throw new Error(nextState.message);
       }
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
       setAllenRegistrationState((current) => ({
         ...current,
         status: "failed",
@@ -1489,6 +1519,7 @@ export default function App() {
   };
 
   const importModality = async () => {
+    const generation = taskGeneration.current;
     const registered = modalityState.sessions?.some((entry) => entry.id === selectedSessionId) ?? false;
     if (!modalityFile || !modalityName.trim() || !modalityAlignmentConfirmed(modalitySession, modalityAligned, registered)) return;
     setModalityState((current) => ({
@@ -1497,13 +1528,14 @@ export default function App() {
       message: "Import et validation de la modalité",
     }));
     try {
-      const response = await uploadFile("/api/modalities/import", modalityFile, {
+      const response = await uploadTaskFile("/api/modalities/import", modalityFile, {
           "X-File-Name": encodeURIComponent(modalityFile.name),
           "X-Modality-Name": encodeURIComponent(modalityName.trim()),
           "X-Modality-Alignment": modalitySession === "other" ? "session-rare-aligned" : "same-session-aligned",
           ...(modalitySession === "other" ? { "X-Session-Id": selectedSessionId } : {}),
         }, setModalityUploadProgress);
       const nextState = await readModalityResponse(response);
+      if (generation !== taskGeneration.current) return;
       setModalityState(nextState);
       if (!response.ok) throw new Error(nextState.message);
       setModalityFile(null);
@@ -1512,6 +1544,7 @@ export default function App() {
       setModalityAligned(false);
       setActiveModalityId(null);
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
       setModalityState((current) => ({
         ...current,
         status: "failed",
@@ -1521,12 +1554,14 @@ export default function App() {
   };
 
   const registerSession = async (name: string, file: File): Promise<boolean> => {
+    const generation = taskGeneration.current;
     setModalityState((current) => ({ ...current, status: "uploading", message: "Import et recalage de la nouvelle session" }));
     setModalityAligned(false);
     try {
-      const response = await uploadFile("/api/sessions/import", file,
+      const response = await uploadTaskFile("/api/sessions/import", file,
         { "X-File-Name": encodeURIComponent(file.name), "X-Session-Name": encodeURIComponent(name) }, setModalityUploadProgress);
       const next = await readModalityResponse(response);
+      if (generation !== taskGeneration.current) return false;
       setModalityState(next);
       if (!response.ok) throw new Error(next.message);
       const previous = new Set(modalityState.sessions?.map((entry) => entry.id) ?? []);
@@ -1536,6 +1571,7 @@ export default function App() {
       setModalityTask("modality");
       return true;
     } catch (error) {
+      if (generation !== taskGeneration.current) return false;
       setModalityState((current) => ({ ...current, status: "failed", message: error instanceof Error ? error.message : "Recalage de session impossible" }));
       return false;
     }
@@ -1557,13 +1593,14 @@ export default function App() {
   };
 
   const openRegionExport = () => {
-    setRegionExportIds(new Set(measuredRegionId === null ? [] : [measuredRegionId]));
+    setRegionExportIds(new Set(selectedRegions.filter((entry) => !entry.hemisphere || entry.hemisphere === "both").map((entry) => entry.id)));
     setRegionExportSearch("");
     setRegionExportError(null);
     setRegionExportOpen(true);
   };
 
   const exportRegionValues = async () => {
+    const generation = taskGeneration.current;
     const checkedRegionIds = [...(
       regionExportListRef.current?.querySelectorAll<HTMLInputElement>(
         'input[name="region-export-id"]:checked',
@@ -1588,6 +1625,7 @@ export default function App() {
         throw new Error(payload.message ?? "Export impossible");
       }
       const blob = await response.blob();
+      if (generation !== taskGeneration.current) return;
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -1596,6 +1634,7 @@ export default function App() {
       URL.revokeObjectURL(url);
       setRegionExportOpen(false);
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
       setRegionExportError(error instanceof Error ? error.message : "L'export a échoué");
     } finally {
       setRegionExportPending(false);
@@ -1606,6 +1645,7 @@ export default function App() {
     requestedExperimentId?: number | string,
     requestedMetadata?: ConnectivitySearchResult,
   ) => {
+    const generation = taskGeneration.current;
     const rawExperimentId = requestedExperimentId ?? connectivityExperimentId;
     const experimentId = Number(
       typeof rawExperimentId === "string" ? rawExperimentId.trim() : rawExperimentId,
@@ -1633,6 +1673,7 @@ export default function App() {
         headers: { "X-Experiment-Id": String(experimentId) },
       });
       const nextState = await readConnectivityResponse(response);
+      if (generation !== taskGeneration.current) return;
       setConnectivityState({
         ...nextState,
         metadata: nextState.metadata ?? requestedMetadata ?? null,
@@ -1648,6 +1689,7 @@ export default function App() {
         setConnectivityOpen(false);
       }
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
       setConnectivityState((current) => ({
         ...current,
         status: "failed",
@@ -1696,21 +1738,8 @@ export default function App() {
     }
   };
 
-  const cancelConnectivity = async () => {
-    try {
-      const response = await fetch("/api/connectivity/cancel", { method: "DELETE" });
-      const nextState = await readConnectivityResponse(response);
-      setConnectivityState(nextState);
-    } catch (error) {
-      setConnectivityState((current) => ({
-        ...current,
-        status: "failed",
-        message: error instanceof Error ? error.message : "Impossible d'annuler le chargement",
-      }));
-    }
-  };
-
   const startNativeConnectivity = async () => {
+    const generation = taskGeneration.current;
     setConnectivityState((current) => ({
       ...current,
       nativeStatus: "running",
@@ -1720,9 +1749,11 @@ export default function App() {
     try {
       const response = await fetch("/api/connectivity/native/start", { method: "POST" });
       const nextState = await readConnectivityResponse(response);
+      if (generation !== taskGeneration.current) return;
       setConnectivityState(nextState);
       if (!response.ok) throw new Error(nextState.nativeMessage);
     } catch (error) {
+      if (generation !== taskGeneration.current) return;
       setConnectivityState((current) => ({
         ...current,
         nativeStatus: "failed",
@@ -1806,7 +1837,7 @@ export default function App() {
       return connectivityOverlayUrl(layer, activePlane, sliceIndex, sliceResolution, connectivityState.viewerManifest, connectivityState.finishedAt);
     }
     if (viewerSource === "subject" && connectivityState.hasNativeViewerAssets) {
-      return nativeConnectivityOverlayUrl(layer, activePlane, sliceIndex, connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt);
+      return nativeConnectivityOverlayUrl(layer, activePlane, sliceIndex, connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt, connectivityState.nativeViewerManifest?.overlay_format);
     }
     return undefined;
   };
@@ -1819,7 +1850,7 @@ export default function App() {
       : undefined;
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" inert={stoppingTasks} aria-busy={stoppingTasks}>
       <header className="topbar">
         <div className="title-block">
           <p className="eyebrow">
@@ -1828,10 +1859,6 @@ export default function App() {
           <h1>{t("Atlas anatomique")}</h1>
         </div>
         <div className="topbar-actions">
-          <div className="language-selector" role="group" aria-label={t("Langue de l'interface")}>
-            <button type="button" aria-pressed={language === "fr"} lang="fr" title="Français" onClick={() => setLanguage("fr")}>FR</button>
-            <button type="button" aria-pressed={language === "en"} lang="en" title="English" onClick={() => setLanguage("en")}>EN</button>
-          </div>
           {registrationState.hasViewerAssets && (
             <div className="source-selector" role="group" aria-label={t("Image affichée")}>
               <button
@@ -1851,18 +1878,24 @@ export default function App() {
               >{t("Image importée")}</button>
             </div>
           )}
+          <button
+            className={`global-reset-button connectivity-button${connectivityVisible ? " is-active" : ""}`}
+            type="button"
+            onClick={() => setConnectivityOpen(true)}
+          >{t("Connectivité")}</button>
+          {stopTasksError && <span role="alert" className="stop-tasks-error">{stopTasksError}</span>}
           {!registrationState.hasViewerAssets ? (
             <button
               className="registration-button"
               type="button"
               onClick={() => setRegistrationOpen(true)}
             >
-              {registrationState.status === "uploading" || registrationState.status === "running" ? t("Import en cours") : t("Importer une image")}
+              Import data
             </button>
           ) : (
             <details className="image-menu" ref={imageMenuRef}>
               <summary>
-                <span>{t("Image")}</span>
+                <span>My data</span>
                 <span
                   className={`image-menu-status${subjectAnnotationsAvailable ? " is-ready" : ""}${allenRegistrationState.status === "running" ? " is-running" : ""}`}
                   aria-hidden="true"
@@ -1935,14 +1968,18 @@ export default function App() {
               onClick={openRegionExport}
             >{t("Exporter les valeurs")}</button>
           )}
-          <button
-            className={`global-reset-button${connectivityVisible ? " is-active" : ""}`}
-            type="button"
-            onClick={() => setConnectivityOpen(true)}
-          >{t("Connectivité")}</button>
           <details className="image-menu session-menu" ref={sessionMenuRef}>
             <summary>{t("Session")}</summary>
             <div className="image-menu-popover">
+              <button type="button" className="is-danger"
+                disabled={stoppingTasks || !(serverTasksRunning || imageWorkBusy || connectivityState.status === "running" || regionStatisticsPending || regionExportPending)}
+                title="Stop active imports and calculations"
+                onClick={(event) => {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                  void stopAllTasks();
+                }}>
+                <Square size={14} aria-hidden="true" />{stoppingTasks ? "Stopping…" : "Stop"}
+              </button>
               <button type="button" onClick={(event) => {
                 event.currentTarget.closest("details")?.removeAttribute("open");
                 resetWorkspaceDisplay();
@@ -2014,6 +2051,7 @@ export default function App() {
                 }}>{t("Conserver l'image actuelle")}</button>
               )}
               <WorkflowStatus
+                onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={imageUploadProgress ?? registrationState.progress}
                 status={registrationPending ? "running" : registrationState.status}
                 title={registrationState.status === "failed" ? t("Import interrompu")
@@ -2092,6 +2130,7 @@ export default function App() {
                 </div>
               </div>
               <WorkflowStatus status={allenRegistrationState.status}
+                onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={allenRegistrationState.progress}
                 title={allenRegistrationState.status === "running" ? t("Recalage et préparation des régions en cours")
                   : allenRegistrationState.status === "failed" ? t("Recalage interrompu")
@@ -2217,6 +2256,7 @@ export default function App() {
               </>}
               </div>}
               <WorkflowStatus status={modalityState.status}
+                onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={modalityUploadProgress ?? modalityState.progress}
                 title={modalityState.status === "uploading" ? t("Traitement en cours")
                   : modalityState.status === "failed" ? t("Opération sur la modalité interrompue")
@@ -2395,7 +2435,7 @@ export default function App() {
                       ? t(`Expérience ${connectivityState.experimentId}`)
                       : t("Projection Allen")}
                   </strong>
-                  <span>{t("Densité de projection et site d’injection · 50 µm")}</span>
+                  <span>Projection density and injection site · 25 µm · 3D 50 µm</span>
                 </div>
               </div>
               <div className="connectivity-load-modes" role="tablist" aria-label={t("Méthode de sélection")}>
@@ -2506,12 +2546,14 @@ export default function App() {
                 </label>
               )}
               <WorkflowStatus status={connectivityState.status}
+                onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={connectivityState.progress}
                 title={connectivityState.status === "running" ? t("Préparation de l'expérience Allen")
                   : connectivityState.status === "failed" ? t("Chargement de l'expérience interrompu")
                     : connectivityState.hasViewerAssets ? t("Carte disponible dans l'atlas Allen") : t("Aucune expérience chargée")}
                 message={connectivityState.message} logs={connectivityState.logTail} />
               {connectivityState.nativeStatus !== "idle" && <WorkflowStatus status={connectivityState.nativeStatus}
+                onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={connectivityState.nativeProgress}
                 title={connectivityState.nativeStatus === "running" ? t("Projection dans l'image personnelle en cours")
                   : connectivityState.nativeStatus === "failed" ? t("Projection dans l'image interrompue")
@@ -2523,13 +2565,6 @@ export default function App() {
                 type="button"
                 onClick={exploreExperiments}
               >{t("Explorer les injections en 3D")}</button>
-              {connectivityState.status === "running" && (
-                <button
-                  className="is-danger"
-                  type="button"
-                  onClick={() => void cancelConnectivity()}
-                >{t("Annuler le chargement")}</button>
-              )}
               {connectivityState.hasViewerAssets && (
                 <button
                   type="button"
@@ -2687,6 +2722,10 @@ export default function App() {
                         : t(`${visibleRegionCount}/${REGIONS.length} visibles`)}
                     </span>
                   </div>
+                  {viewerSource === "allen" && <label className="bilateral-selection-toggle">
+                    <input type="checkbox" checked={bilateralSelection} onChange={(event) => setBilateralSelection(event.currentTarget.checked)} />
+                    Both hemispheres
+                  </label>}
                   <label className="region-search">
                     <span className="visually-hidden">{t("Rechercher une région")}</span>
                     <input
@@ -2717,12 +2756,14 @@ export default function App() {
                   <div className="region-picker-list">
                     {detailedAnnotations ? (
                       <RegionTree
-                        displayedIds={treeDisplayedRegionIds}
                         onHover={hoverDetailedRegionFromTree}
                         onSelect={selectDetailedRegionFromTree}
-                        onToggleDisplayed={toggleDisplayedDetailedRegion}
                         search={regionSearch}
                         selectedId={selectedDetailedRegionId ?? selectedRegionId}
+                        selectedIds={selectedIds}
+                        selectedSides={selectedSideLabels}
+                        hemisphereControls={viewerSource === "allen"}
+                        selections={selectedRegions}
                         structures={detailedAnnotations.structures}
                       />
                     ) : (
@@ -2733,7 +2774,7 @@ export default function App() {
                 {sliceAnnotationsEnabled && detailRegion && (
                   <div className="region-info-slot">
                     <aside
-                      className={`region-info${selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id ? " has-actions" : ""}`}
+                      className={`region-info${isolationSnapshot || selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id ? " has-actions" : ""}`}
                       aria-live="polite"
                     >
               <div className="region-info-heading">
@@ -2745,13 +2786,13 @@ export default function App() {
                 <div>
                   <p className="region-info-label">
                     {hasRegionSelection ? <LockKeyhole size={13} aria-hidden="true" /> : <MousePointer2 size={13} aria-hidden="true" />}
-                    {selectedDetailedRegionId === detailRegion.id
+                    {selectedRegions.length > 1 ? `${selectedRegions.length} selections` : selectedDetailedRegionId === detailRegion.id
                       ? t("Sélection verrouillée")
                       : selectedRegionId === detailRegion.id
                         ? t("Sélection verrouillée")
                         : t("Aperçu au survol")}
                   </p>
-                  <h2>{detailRegion.name}</h2>
+                  <h2>{detailRegion.name}{hasRegionSelection && selectedSideLabels.has(detailRegion.id) ? ` · ${selectedSideLabels.get(detailRegion.id)}` : ""}</h2>
                 </div>
               </div>
               <dl>
@@ -2776,18 +2817,30 @@ export default function App() {
                   </dd>
                 </div>
               </dl>
-              {(selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id) && (
+              {selectedRegions.length > 1 && <div className="region-selection-list" aria-label="Selected regions and hemispheres">
+                {selectedRegions.map((entry) => {
+                  const region = detailedStructureById.get(entry.id) ?? REGION_BY_ID.get(entry.id);
+                  const side = entry.hemisphere === "left" ? "Left" : entry.hemisphere === "right" ? "Right" : "Both";
+                  return <button type="button" key={regionSelectionKey(entry)} title={`Remove ${region?.name ?? entry.id} (${side})`}
+                    aria-label={`Remove ${region?.name ?? entry.id} (${side})`}
+                    onClick={() => setSelectedRegions((current) => current.filter((item) => regionSelectionKey(item) !== regionSelectionKey(entry)))}>
+                    {region?.acronym ?? entry.id} · {side}<X size={12} aria-hidden="true" />
+                  </button>;
+                })}
+              </div>}
+              {(isolationSnapshot || selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id) && (
                 <div className="region-actions">
-                  <button type="button" onClick={isolateSelectedRegion}>
+                  <button type="button" onClick={isolateSelectedRegion} title={t("Isoler les régions sélectionnées")}>
                     {isolationSnapshot ? t("Retour") : t("Isoler")}
                   </button>
-                  <button type="button" onClick={hideSelectedRegion}>{t("Masquer")}</button>
-                  <button type="button" onClick={clearSelectedRegion} title={t("Libérer la sélection de région")}><X size={14} aria-hidden="true" /> {t("Libérer")}</button>
                 </div>
               )}
                     </aside>
                   </div>
                 )}
+                {isolationSnapshot && (!sliceAnnotationsEnabled || !detailRegion) && <div className="region-actions">
+                  <button type="button" onClick={isolateSelectedRegion}>{t("Retour")}</button>
+                </div>}
               </div>
             )}
           </aside>
@@ -2849,7 +2902,7 @@ export default function App() {
                 annotationRevision={allenRegistrationState.finishedAt}
                 baseOpacity={
                   slice3DMode === "clip" ||
-                  selectedRegionId !== null ||
+                  hasRegionSelection ||
                   experimentExplorerActive ||
                   connectivityVisible
                     ? brainOpacity
@@ -2918,12 +2971,24 @@ export default function App() {
                   ) ? (viewerSource === "allen" ? activeDetailedRegion : nativeSceneDetailedRegion) : null
                 }
                 persistentDetailedRegions={scenePersistentDetailedRegions}
+                selectedDetailedRegions={selectedDetailedStructures.filter((structure) => viewerSource === "allen"
+                  ? structure.meshAvailable : subjectAnnotationsAvailable && allenRegistrationState.nativeRegionIds.includes(structure.id))}
+                selectedMajorRegionIds={selectedMajorRegionIds}
+                regionSelections={selectedRegions}
+                hoverHemisphere={viewerSource === "allen" && !bilateralSelection ? hoveredHemisphere : "both"}
+                hoverPreviewId={hoveredDetailedRegionId ?? sceneHoveredRegionId}
+                isolatedRegionSelections={isolationSnapshot?.isolatedRegions}
                 hoveredRegionId={sceneHoveredRegionId}
                 importedManifest={viewerSource === "subject" ? importedManifest : null}
                 isolatedRegionId={isolatedRegionId}
                 onHoverRegion={hoverRegionFromViewer}
                 onHoverDetailedRegion={hoverMajorRegionFromNativeScene}
                 onInspectRegion={inspectSceneRegion}
+                onInspectSliceRegion={setTooltipRegionId}
+                onSelectSliceRegion={selectDetailedRegion}
+                sliceDetailedMaskSrc={viewerSource === "allen" ? detailedAnnotationMaskUrl(activePlane, sliceIndex, sliceResolution)
+                  : subjectAnnotationsAvailable ? subjectAllenDetailedMaskUrl(activePlane, sliceIndex, allenRegistrationState.finishedAt) : undefined}
+                sliceMaskValueToRegionId={detailedMaskValueToRegionId}
                 onSelectRegion={selectRegion}
                 onSelectDetailedRegion={selectMajorRegionFromNativeScene}
                 selectedRegionId={selectedRegionId}
@@ -3092,7 +3157,9 @@ export default function App() {
             onShowImportedMaskChange={setShowImportedMask}
           />
           <SliceComparison
-            zoomEnabled={viewerSource === "subject"}
+            orientation={viewerSource === "allen" ? activePlane : undefined}
+            zoomEnabled
+            viewerSource={viewerSource}
             qcEnabled={viewerSource === "subject" && registrationQC && subjectAnnotationsAvailable}
             qcRevision={allenRegistrationState.finishedAt}
             enabled={viewerSource === "subject" && compareSlices && modalityState.modalities.length > 0}
@@ -3103,6 +3170,9 @@ export default function App() {
             onWheel={handleSliceWheel}
           >
             <InteractiveSlice
+              hemisphereAware={viewerSource === "allen"}
+              hoverHemisphere={viewerSource === "allen" && !bilateralSelection ? hoveredHemisphere : "both"}
+              selectedHighlights={selectedSliceHighlights}
               annotationOutlineSrc={sliceAnnotationOutlineSrc}
               annotationsEnabled={sliceAnnotationsEnabled}
               annotationsVisible={viewerSource === "allen"
@@ -3113,10 +3183,10 @@ export default function App() {
               connectivityInjectionSrc={connectivitySliceInjectionSrc}
               connectivityOpacity={connectivityOpacity}
               connectivityThreshold={connectivityThreshold}
-              detailedHighlight={activeDetailedRegion
+              detailedHighlight={hoveredDetailedRegion
                 ? {
-                    color: activeDetailedRegion.color,
-                    maskValue: activeDetailedRegion.maskValue,
+                    color: hoveredDetailedRegion.color,
+                    maskValue: hoveredDetailedRegion.maskValue,
                   }
                 : null}
               detailedMaskSrc={
@@ -3128,7 +3198,7 @@ export default function App() {
               }
               detailedMaskValueToRegionId={detailedMaskValueToRegionId}
               hoveredRegionId={
-                viewerSource === "allen" && !showAllenRegionColors ? null : activeRegionId
+                viewerSource === "allen" && !showAllenRegionColors ? null : sceneHoveredRegionId
               }
               imageSrc={
                 viewerSource === "subject"

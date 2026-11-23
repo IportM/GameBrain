@@ -1,6 +1,7 @@
-export type Language = "fr" | "en";
-
 export const english: Record<string, string> = {
+  "Affichage des annotations Allen": "Allen annotation display",
+  "Isoler les régions sélectionnées": "Isolate selected regions",
+  "Masquer les régions sélectionnées": "Hide selected regions",
   "Zoom de la coupe": "Slice zoom",
   "Dézoomer": "Zoom out",
   "Zoomer": "Zoom in",
@@ -286,8 +287,8 @@ const patterns = Object.entries(english).filter(([source]) => /\{\d+\}/.test(sou
 });
 const cache = new Map<string, string>();
 
-export function translate(source: string, language: Language): string {
-  if (language === "fr" || !source) return source;
+export function translate(source: string): string {
+  if (!source) return source;
   if (Object.hasOwn(english, source)) return english[source];
   const cached = cache.get(source);
   if (cached !== undefined) return cached;

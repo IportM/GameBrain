@@ -1,12 +1,12 @@
 import { useI18n } from "./i18n";
-import { AlertCircle, CheckCircle2, Circle, LoaderCircle } from "lucide-react";
+import { AlertCircle, CheckCircle2, Circle, LoaderCircle, Square } from "lucide-react";
 import { progressPercent, type TaskProgress } from "./taskProgress";
 
 export type ImageTask = "image" | "atlas" | "modalities" | "connectivity";
 type TaskStatus = "idle" | "uploading" | "running" | "completed" | "failed";
 
 export function ImageWorkflow({ active, hasImage, hasRegions, hasExperiment = false, modalityCount, nativeConnectivity,
-  importStatus, atlasStatus, modalityStatus, nativeStatus, busy, onNavigate,
+  importStatus, atlasStatus, modalityStatus, nativeStatus, busy, onNavigate, stoppedTasks,
 }: {
   active: ImageTask;
   hasImage: boolean;
@@ -20,6 +20,7 @@ export function ImageWorkflow({ active, hasImage, hasRegions, hasExperiment = fa
   nativeStatus: TaskStatus;
   busy: boolean;
   onNavigate: (task: ImageTask) => void;
+  stoppedTasks?: Partial<Record<ImageTask, boolean>>;
 }) {
   const { t } = useI18n();
   const tasks = [
@@ -32,10 +33,11 @@ export function ImageWorkflow({ active, hasImage, hasRegions, hasExperiment = fa
     <nav className="image-workflow" aria-label={t("Parcours de l'image personnelle")}>
       {tasks.map((task) => {
         const running = task.status === "running" || task.status === "uploading";
-        const failed = task.status === "failed";
+        const stopped = Boolean(stoppedTasks?.[task.id]);
+        const failed = task.status === "failed" && !stopped;
         const Icon = failed ? AlertCircle : running ? LoaderCircle : task.ready ? CheckCircle2 : Circle;
         const disabled = !task.enabled || (busy && task.id !== active);
-        const status = failed ? "Échec" : running ? "En cours" : task.ready
+        const status = stopped ? "Stopped" : failed ? "Échec" : running ? "En cours" : task.ready
           ? task.id === "modalities" ? `${modalityCount} importée${modalityCount > 1 ? "s" : ""}` : "Disponible"
           : !task.enabled ? task.id === "connectivity" ? "Recalage requis" : "Image requise" : task.waiting;
         return <button type="button" key={task.id} aria-current={active === task.id ? "step" : undefined}
@@ -43,7 +45,7 @@ export function ImageWorkflow({ active, hasImage, hasRegions, hasExperiment = fa
           onClick={() => onNavigate(task.id)}>
           <Icon size={16} className={`${running ? "is-spinning" : ""}${failed ? " is-error" : ""}`} aria-hidden="true" />
           <span><strong>{t(task.name)}{task.id === "modalities" && modalityCount > 0 && <b className="workflow-count" aria-hidden="true">{modalityCount}</b>}</strong>
-            <small className={failed || running || !task.enabled ? undefined : "visually-hidden"}>{t(status)}</small>
+            <small className={stopped || failed || running || !task.enabled ? undefined : "visually-hidden"}>{t(status)}</small>
           </span>
         </button>;
       })}
@@ -51,21 +53,27 @@ export function ImageWorkflow({ active, hasImage, hasRegions, hasExperiment = fa
   );
 }
 
-export function WorkflowStatus({ status, title, message, logs = [], progress }: {
+export function WorkflowStatus({ status, title, message, logs = [], progress, onStop, stopping = false }: {
   status: TaskStatus;
   title: string;
   message: string;
   logs?: string[];
   progress?: TaskProgress | null;
+  onStop?: () => void;
+  stopping?: boolean;
 }) {
   const { t } = useI18n();
   const running = status === "uploading" || status === "running";
   const percent = progressPercent(progress);
-  const Icon = status === "failed" ? AlertCircle : running ? LoaderCircle : status === "completed" ? CheckCircle2 : Circle;
-  return <div className={`workflow-status is-${status}`}>
-    <div className="workflow-status-heading" role={status === "failed" ? "alert" : "status"}>
+  const stopped = message === "Stopped by user";
+  const Icon = stopped ? Circle : status === "failed" ? AlertCircle : running ? LoaderCircle : status === "completed" ? CheckCircle2 : Circle;
+  return <div className={`workflow-status is-${stopped ? "stopped" : status}`}>
+    <div className="workflow-status-heading" role={status === "failed" && !stopped ? "alert" : "status"}>
       <Icon size={18} className={running ? "is-spinning" : undefined} aria-hidden="true" />
-      <strong>{t(title)}</strong>
+      <strong>{stopped ? "Stopped" : t(title)}</strong>
+      {running && onStop && <button type="button" className="stop-tasks-button" disabled={stopping} onClick={onStop}>
+        <Square size={13} aria-hidden="true" />{stopping ? "Stopping…" : "Stop"}
+      </button>}
     </div>
     {message && (running || status === "failed") && <p className="workflow-status-message" aria-live="polite">{t(message)}</p>}
     {running && <div className="workflow-progress">

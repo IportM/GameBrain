@@ -15,6 +15,7 @@ export type AllenRegistrationState = {
 };
 
 export type ConnectivityManifest = {
+  overlay_format?: "png" | "webp";
   experiment_id: number;
   resolution_um: number;
   shape: [number, number, number];
@@ -67,6 +68,7 @@ export type ConnectivityState = {
   nativeLogTail: string[];
   hasNativeViewerAssets: boolean;
   nativeViewerManifest: {
+    overlay_format?: "png" | "webp";
     experiment_id: number;
     slice_counts: Record<SlicePlane, number>;
     volume_shape?: [number, number, number];

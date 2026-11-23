@@ -37,7 +37,12 @@ def export_mesh(
     mesh.remove_unreferenced_vertices()
     trimesh.repair.fix_normals(mesh, multibody=True)
     output.parent.mkdir(parents=True, exist_ok=True)
-    mesh.export(output, file_type="glb")
+    temporary = output.with_suffix(".glb.part")
+    try:
+        mesh.export(temporary, file_type="glb")
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def pick_region(

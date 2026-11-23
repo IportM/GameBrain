@@ -18,6 +18,8 @@ import {
 } from "./detailedAnnotations";
 import { subjectAllenDetailedRegionUrl, subjectAllenRegionUrl } from "./viewerUrls";
 import { markRegionMeshReady, prepareRegionGeometry } from "./regionMeshPerformance";
+import { atlasHemispherePlane } from "./hemisphereGeometry";
+import type { Hemisphere } from "./regionSelection";
 
 const RESTING_REGION_COLOR = "#858c88";
 const DIMMED_BRAIN_OPACITY = 0.07;
@@ -39,11 +41,13 @@ export function AtlasRegion({
   depthContextEnabled,
   dimmed,
   highlighted,
+  hemisphere = "both",
   isolated,
   region,
   visible,
 }: SharedMeshProps & {
   highlighted: boolean;
+  hemisphere?: Hemisphere;
   isolated: boolean;
   region: RegionDefinition;
 }) {
@@ -54,6 +58,7 @@ export function AtlasRegion({
     scene.traverse((object: Object3D) => {
       if (object instanceof Mesh) {
         object.userData.regionId = region.id;
+        object.userData.tooltipRegionId = region.id;
         prepareRegionGeometry(object.geometry);
         object.material = new MeshStandardMaterial({
           color: RESTING_REGION_COLOR,
@@ -115,19 +120,19 @@ export function AtlasRegion({
     scene.traverse((object: Object3D) => {
       if (!(object instanceof Mesh) || !(object.material instanceof MeshStandardMaterial)) return;
       const regionIsClipped = clipEnabled && !highlighted;
-      object.material.clippingPlanes = regionIsClipped ? [clippingPlane] : [];
+      object.material.clippingPlanes = [...(regionIsClipped ? [clippingPlane] : []), ...atlasHemispherePlane(hemisphere)];
       object.material.clipShadows = regionIsClipped;
       object.material.needsUpdate = true;
     });
-  }, [clipEnabled, clippingPlane, highlighted, scene]);
+  }, [clipEnabled, clippingPlane, highlighted, hemisphere, scene]);
 
   useEffect(() => {
     depthScene.traverse((object: Object3D) => {
       if (!(object instanceof Mesh) || !(object.material instanceof MeshBasicMaterial)) return;
-      object.material.clippingPlanes = clipEnabled ? [clippingPlane] : [];
+      object.material.clippingPlanes = [...(clipEnabled ? [clippingPlane] : []), ...atlasHemispherePlane(hemisphere)];
       object.material.needsUpdate = true;
     });
-  }, [clipEnabled, clippingPlane, depthScene]);
+  }, [clipEnabled, clippingPlane, depthScene, hemisphere]);
 
   return (
     <>
@@ -139,9 +144,13 @@ export function AtlasRegion({
 
 export function DetailedAtlasRegion({
   highlighted = true,
+  hemisphere = "both",
+  inspectable = false,
   structure,
 }: {
   highlighted?: boolean;
+  hemisphere?: Hemisphere;
+  inspectable?: boolean;
   structure: DetailedAnnotationStructure;
 }) {
   const { scene: sourceScene } = useGLTF(detailedAnnotationMeshUrl(structure.id));
@@ -160,7 +169,8 @@ export function DetailedAtlasRegion({
         side: DoubleSide,
       });
       object.layers.set(highlighted ? SELECTED_REGION_LAYER : 0);
-      object.raycast = () => undefined;
+      object.userData.tooltipRegionId = structure.id;
+      object.raycast = inspectable ? Mesh.prototype.raycast : () => undefined;
       object.castShadow = true;
       object.receiveShadow = true;
       object.renderOrder = 3;
@@ -173,10 +183,18 @@ export function DetailedAtlasRegion({
         }
       });
     };
-  }, [highlighted, scene, structure]);
+  }, [highlighted, scene, structure, inspectable]);
   useLayoutEffect(() => {
     markRegionMeshReady(detailedAnnotationMeshUrl(structure.id));
   }, [structure.id, sourceScene]);
+  useEffect(() => {
+    scene.traverse((object: Object3D) => {
+      if (object instanceof Mesh && object.material instanceof MeshStandardMaterial) {
+        object.material.clippingPlanes = atlasHemispherePlane(hemisphere);
+        object.material.needsUpdate = true;
+      }
+    });
+  }, [scene, highlighted, hemisphere]);
 
   return <primitive object={scene} />;
 }
@@ -204,6 +222,7 @@ export function WholeBrain({
         opacity: 1,
         depthWrite: false,
       });
+      object.userData.wholeBrain = true;
       object.raycast = () => undefined;
       object.receiveShadow = true;
       object.renderOrder = 0;
@@ -246,6 +265,7 @@ export function WholeBrain({
       if (!(object instanceof Mesh) || !(object.material instanceof MeshStandardMaterial)) return;
       object.material.clippingPlanes = clipEnabled ? [clippingPlane] : [];
       object.material.clipShadows = clipEnabled;
+      object.raycast = clipEnabled ? Mesh.prototype.raycast : () => undefined;
       object.material.needsUpdate = true;
     });
   }, [clipEnabled, clippingPlane, scene]);
@@ -330,6 +350,7 @@ export function SubjectRegion({
     scene.traverse((object: Object3D) => {
       if (!(object instanceof Mesh)) return;
       object.userData.regionId = region.id;
+      object.userData.tooltipRegionId = region.id;
       prepareRegionGeometry(object.geometry);
       object.material = new MeshStandardMaterial({
         color: region.color,
@@ -358,10 +379,12 @@ export function SubjectRegion({
 
 export function SubjectDetailedRegion({
   highlighted = true,
+  inspectable = false,
   revision,
   structure,
 }: {
   highlighted?: boolean;
+  inspectable?: boolean;
   revision: string | null;
   structure: DetailedAnnotationStructure;
 }) {
@@ -383,7 +406,8 @@ export function SubjectDetailedRegion({
         side: DoubleSide,
       });
       object.layers.set(highlighted ? SELECTED_REGION_LAYER : 0);
-      object.raycast = () => undefined;
+      object.userData.tooltipRegionId = structure.id;
+      object.raycast = inspectable ? Mesh.prototype.raycast : () => undefined;
       object.castShadow = true;
       object.receiveShadow = true;
       object.renderOrder = 3;
@@ -396,7 +420,7 @@ export function SubjectDetailedRegion({
         }
       });
     };
-  }, [highlighted, scene, structure]);
+  }, [highlighted, scene, structure, inspectable]);
 
   useLayoutEffect(() => {
     markRegionMeshReady(subjectAllenDetailedRegionUrl(structure.id, revision));

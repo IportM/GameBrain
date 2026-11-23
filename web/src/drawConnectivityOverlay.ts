@@ -6,14 +6,14 @@ export function drawSliceOutline(canvas: HTMLCanvasElement, image: ConnectivityP
   canvas.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(image.pixels), image.width, image.height), 0, 0);
 }
 
-export function drawConnectivityOverlay(canvas: HTMLCanvasElement, sources: readonly ConnectivityPixels[], opacity: number, threshold: number, scratch: HTMLCanvasElement) {
+export function drawConnectivityOverlay(canvas: HTMLCanvasElement, sources: readonly ConnectivityPixels[], opacity: number, threshold: number, scratch: HTMLCanvasElement, enhanceContrast = false) {
   const context = canvas.getContext("2d");
   if (!context) return;
   context.clearRect(0, 0, canvas.width, canvas.height);
   if (sources.length === 0) return;
   canvas.width = sources[0].width;
   canvas.height = sources[0].height;
-  const alphaTable = connectivityAlphaTable(opacity, threshold);
+  const alphaTable = connectivityAlphaTable(opacity, threshold, enhanceContrast);
   for (const source of sources) {
     scratch.width = source.width;
     scratch.height = source.height;

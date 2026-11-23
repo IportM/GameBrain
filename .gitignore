@@ -26,4 +26,6 @@ registration/uploads/
 registration/imports/
 registration/connectivity/
 registration/cache/
+registration/resources/annotation_25.nrrd
+registration/resources/annotation_25.nrrd.part
 EXPORT_BIDS_*/

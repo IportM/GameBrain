@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 import InteractiveSlice from "./InteractiveSlice";
 import RegistrationQC from "./RegistrationQC";
 import SliceViewport from "./SliceViewport";
+import type { SlicePlane } from "./atlas";
 import type { ModalityRecord } from "./data";
 import { useI18n } from "./i18n";
 import { loadModalitySlice, type ModalityPalette, type ModalitySlice } from "./modalityVolume";
@@ -102,7 +103,7 @@ function ComparisonPane({ children, modalities, initialId, revision }: {
   );
 }
 
-export default function SliceComparison({ enabled, children, modalities, activeId, revision, className, onWheel, qcEnabled = false, qcRevision = null, zoomEnabled = false }: {
+export default function SliceComparison({ enabled, children, modalities, activeId, revision, className, onWheel, qcEnabled = false, qcRevision = null, zoomEnabled = false, orientation, viewerSource = "subject" }: {
   enabled: boolean;
   children: SliceElement;
   modalities: ModalityRecord[];
@@ -113,11 +114,13 @@ export default function SliceComparison({ enabled, children, modalities, activeI
   qcEnabled?: boolean;
   qcRevision?: string | null;
   zoomEnabled?: boolean;
+  viewerSource?: "allen" | "subject";
+  orientation?: SlicePlane;
 }) {
   if (qcEnabled) return <RegistrationQC revision={revision} atlasRevision={qcRevision} onWheel={onWheel}>{children}</RegistrationQC>;
-  if (!enabled) return <SliceViewport key={`${revision}:${children.props.plane}`} className={className} onWheel={onWheel} zoomEnabled={zoomEnabled}
-    brainMaskSrc={zoomEnabled ? subjectSlice3DUrl(children.props.plane, children.props.index, revision) : undefined}
-    brainMaskData={children.props.modalitySliceData}>{children}</SliceViewport>;
+  if (!enabled) return <SliceViewport key={`${viewerSource}:${revision}:${children.props.plane}`} className={className} onWheel={onWheel} zoomEnabled={zoomEnabled} orientation={orientation}
+    brainMaskSrc={zoomEnabled && viewerSource === "subject" ? subjectSlice3DUrl(children.props.plane, children.props.index, revision) : undefined}
+    brainMaskData={viewerSource === "subject" ? children.props.modalitySliceData : undefined}>{children}</SliceViewport>;
   return <div className="slice-comparison" onWheel={onWheel}>
     <ComparisonPane key={`left:${revision}`} modalities={modalities} initialId={null} revision={revision}>{children}</ComparisonPane>
     <ComparisonPane key={`right:${revision}:${activeId}`} modalities={modalities} initialId={activeId ?? modalities[0]?.id ?? null} revision={revision}>{children}</ComparisonPane>

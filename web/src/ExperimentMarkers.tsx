@@ -102,7 +102,8 @@ export default function ExperimentMarkers({
       }}
     >
       <sphereGeometry args={[1, 8, 6]} />
-      <meshBasicMaterial depthTest={false} depthWrite={false} toneMapped={false} />
+      {/* Keep markers in the final transparent queue, after selected-region surfaces. */}
+      <meshBasicMaterial transparent opacity={1} depthTest={false} depthWrite={false} toneMapped={false} />
     </instancedMesh>
   );
 }

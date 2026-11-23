@@ -69,6 +69,6 @@ test("diagnostics show the selected Python, install package name and missing imp
   const html = renderToStaticMarkup(createElement(EnvironmentStatus, { report: { status: "blocked", explicit: false,
     candidates: [], selected: probe("/some/python", { checks: [{ module: "nrrd", package: "pynrrd", status: "missing" }] }) },
     error: null, onRetry() {} }));
-  assert.match(html, /\/some\/python/); assert.match(html, /pynrrd/); assert.match(html, /Manquante/);
-  assert.match(html, /pnpm run setup/); assert.match(html, /antspyx/); assert.match(html, /Revérifier/);
+  assert.match(html, /\/some\/python/); assert.match(html, /pynrrd/); assert.match(html, /Missing/);
+  assert.match(html, /pnpm run setup/); assert.match(html, /antspyx/); assert.match(html, /Check installation again/);
 });

@@ -16,6 +16,28 @@ import prepare_connectivity_experiment as preparation
 
 
 class ConnectivityPreparationTests(unittest.TestCase):
+    def test_lossless_png_preserves_every_channel_including_transparent_pixels(self):
+        rgba = np.random.default_rng(42).integers(0, 256, (53, 79, 4), dtype=np.uint8)
+        rgba[::2, :, 3] = 0
+        stream = io.BytesIO()
+        Image.fromarray(rgba).save(stream, format="PNG", compress_level=3)
+        stream.seek(0)
+        with Image.open(stream) as image:
+            np.testing.assert_array_equal(np.asarray(image.convert("RGBA")), rgba)
+
+    def test_slice_extraction_is_a_view_and_preserves_all_orientations(self):
+        for order in ("C", "F"):
+            volume = np.array(np.arange(120).reshape(4, 5, 6), order=order)
+            for plane in preparation.PLANES:
+                axis, transpose = plane["axis"], plane["transpose"]
+                for index in range(volume.shape[axis]):
+                    actual = preparation.extract_slice(volume, axis, index, transpose)
+                    expected = np.take(volume, index, axis=axis)
+                    if transpose:
+                        expected = expected.T
+                    np.testing.assert_array_equal(actual, expected)
+                    self.assertTrue(np.shares_memory(actual, volume))
+
     def test_parallel_overlays_preserve_exact_rgba_values(self):
         projection = np.linspace(0, 1, 24, dtype=np.float32).reshape(4, 3, 2)
         injection = 1 - projection
@@ -33,7 +55,8 @@ class ConnectivityPreparationTests(unittest.TestCase):
                         ("injection", injection, preparation.injection_rgba),
                     ):
                         expected = encode(preparation.extract_slice(volume, axis, index, transpose), valid)
-                        with Image.open(output / "overlays" / layer / name / f"{name}-{index:03d}.webp") as image:
+                        with Image.open(output / "overlays" / layer / name / f"{name}-{index:03d}.png") as image:
+                            self.assertEqual(image.format, "PNG")
                             np.testing.assert_array_equal(np.asarray(image.convert("RGBA")), expected)
 
     def test_three_downloads_start_concurrently(self):
@@ -61,6 +84,21 @@ class ConnectivityPreparationTests(unittest.TestCase):
             self.assertCountEqual(calls, preparation.VOLUMES)
             manifest = json.loads((root / "result/web/manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["experiment_id"], 42)
+            self.assertEqual(manifest["resolution_um"], 25)
+            self.assertEqual(manifest["volume_resolution_um"], 50)
+            self.assertEqual(manifest["preparation_version"], 3)
+            self.assertEqual(manifest["overlay_format"], "png")
+
+    def test_25um_signal_is_max_pooled_into_50um_volume_without_axis_swap(self):
+        source = np.zeros((4, 4, 4), dtype=np.float32)
+        source[3, 1, 2] = .8
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "volume.bin"
+            shape = preparation.export_volume(source, 25, path)
+            self.assertEqual(shape, (2, 2, 2))
+            texture = np.fromfile(path, dtype=np.uint8).reshape(2, 2, 2)
+            self.assertEqual(texture[1, 0, 1], 204)
+            self.assertEqual(np.count_nonzero(texture), 1)
 
     def test_download_progress_waits_for_all_sizes_then_aggregates(self):
         progress = preparation.DownloadProgress()

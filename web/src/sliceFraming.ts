@@ -1,5 +1,15 @@
 export type BrainBounds = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 
+export function anchorSliceZoom(
+  before: { zoom: number; x: number; y: number },
+  nextZoom: number,
+  anchor: { x: number; y: number },
+) {
+  const ratio = nextZoom / before.zoom;
+  return { x: anchor.x - (anchor.x - before.x) * ratio,
+    y: anchor.y - (anchor.y - before.y) * ratio };
+}
+
 export function brainBounds(mask: ArrayLike<number>, width: number, height: number, stride = 1, offset = 0): BrainBounds | null {
   let left = width, top = height, right = -1, bottom = -1;
   for (let y = 0; y < height; y++) {

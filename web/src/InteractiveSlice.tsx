@@ -8,12 +8,15 @@ import {
   SLICE_PLANES,
   sliceMaskUrl,
   sliceUrl,
+  sliceCount,
   type SlicePlane,
   type SliceResolution,
 } from "./atlas";
 import type { ModalityPalette, ModalitySlice } from "./modalityVolume";
 import { loadConnectivityPixels, type ConnectivityPixels } from "./connectivitySliceCache";
 import { drawConnectivityOverlay } from "./drawConnectivityOverlay";
+import { buildRegionHighlights, withHoverHighlight, type SliceHighlight } from "./regionHighlights";
+import { atlasSliceHemisphere, type Hemisphere } from "./regionSelection";
 
 const PALETTES: Record<Exclude<ModalityPalette, "gray">, Array<[number, number, number]>> = {
   viridis: [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]],
@@ -137,7 +140,7 @@ function ConnectivityOverlay({
     if (!canvas) return;
     const layer = scratchRef.current ?? document.createElement("canvas");
     scratchRef.current = layer;
-    drawConnectivityOverlay(canvas, layers, opacity, threshold, layer);
+    drawConnectivityOverlay(canvas, layers, opacity, threshold, layer, true);
   }, [layers, opacity, threshold]);
 
   useEffect(() => () => {
@@ -180,6 +183,9 @@ function InteractiveSlice({
   onSelectRegion,
   plane,
   regionColorsVisible = true,
+  selectedHighlights,
+  hemisphereAware = false,
+  hoverHemisphere = "both",
   resolution,
 }: {
   annotationOutlineSrc?: string;
@@ -207,11 +213,14 @@ function InteractiveSlice({
   modalityWindow?: [number, number];
   onConnectivityInspect?: (inspection: ConnectivityInspection | null) => void;
   onConnectivityPin?: (inspection: ConnectivityInspection | null) => void;
-  onHoverDetailedRegion?: (regionId: number | null) => void;
-  onHoverRegion: (regionId: number | null) => void;
+  onHoverDetailedRegion?: (regionId: number | null, hemisphere?: Hemisphere) => void;
+  onHoverRegion: (regionId: number | null, hemisphere?: Hemisphere) => void;
   onInspectRegion?: (regionId: number | null) => void;
-  onSelectDetailedRegion?: (regionId: number | null) => void;
-  onSelectRegion: (regionId: number | null) => void;
+  onSelectDetailedRegion?: (regionId: number | null, additive?: boolean, hemisphere?: Hemisphere) => void;
+  onSelectRegion: (regionId: number | null, additive?: boolean, hemisphere?: Hemisphere) => void;
+  selectedHighlights?: SliceHighlight[];
+  hemisphereAware?: boolean;
+  hoverHemisphere?: Hemisphere;
   plane: SlicePlane;
   regionColorsVisible?: boolean;
   resolution: SliceResolution;
@@ -354,6 +363,22 @@ function InteractiveSlice({
 
     const context = canvas.getContext("2d");
     context?.clearRect(0, 0, canvas.width, canvas.height);
+    const highlights = withHoverHighlight(selectedHighlights ?? [], detailedHighlight
+      ? { ...detailedHighlight, detailed: true, hemisphere: hoverHemisphere }
+      : hoveredRegionId !== null ? { maskValue: MASK_VALUE_BY_REGION_ID[hoveredRegionId],
+          color: REGION_BY_ID.get(hoveredRegionId)?.color ?? "#ffffff", detailed: false, hemisphere: hoverHemisphere }
+        : null);
+    if (highlights.length > 0) {
+      if (!context || !regionColorsVisible || !annotationsEnabled) return;
+      const rendered = buildRegionHighlights(maskDataRef.current, detailedMaskData, highlights,
+        { plane, index, sagittalCount: sliceCount("sagittal", resolution) });
+      if (!rendered) return;
+      canvas.width = rendered.width; canvas.height = rendered.height;
+      const image = context.createImageData(rendered.width, rendered.height);
+      image.data.set(rendered.pixels);
+      context.putImageData(image, 0, 0);
+      return;
+    }
     if (
       !context ||
       !maskData ||
@@ -414,6 +439,9 @@ function InteractiveSlice({
     context.putImageData(highlight, 0, 0);
   }, [
     detailedHighlight,
+    selectedHighlights,
+    hoverHemisphere,
+    annotationsEnabled,
     detailedMaskRevision,
     hoveredRegionId,
     index,
@@ -487,11 +515,12 @@ function InteractiveSlice({
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLImageElement>) => {
     const position = pointerPosition(event);
+    const hemisphere = hemisphereAware && position ? atlasSliceHemisphere(plane, position.horizontal, index, sliceCount("sagittal", resolution)) : undefined;
     onInspectRegion?.(detailedRegionAtPosition(position) ?? (
       annotationsEnabled ? regionAtPosition(position) : null
     ));
-    if (annotationsEnabled) onHoverRegion(regionAtPosition(position));
-    onHoverDetailedRegion?.(detailedRegionAtPosition(position));
+    if (annotationsEnabled) onHoverRegion(regionAtPosition(position), hemisphere);
+    onHoverDetailedRegion?.(detailedRegionAtPosition(position), hemisphere);
     onConnectivityInspect?.(connectivityAtPosition(position));
   };
 
@@ -513,15 +542,16 @@ function InteractiveSlice({
         decoding="async"
         onClick={(event) => {
           const position = pointerPosition(event);
+          const hemisphere = hemisphereAware && position ? atlasSliceHemisphere(plane, position.horizontal, index, sliceCount("sagittal", resolution)) : undefined;
           if (connectivityInspectionEnabled) {
             onConnectivityPin?.(connectivityAtPosition(position));
           }
           if (annotationsEnabled) {
             const detailedRegionId = detailedRegionAtPosition(position);
             if (detailedRegionId !== null && onSelectDetailedRegion) {
-              onSelectDetailedRegion(detailedRegionId);
+              onSelectDetailedRegion(detailedRegionId, event.shiftKey, hemisphere);
             } else {
-              onSelectRegion(regionAtPosition(position));
+              onSelectRegion(regionAtPosition(position), event.shiftKey, hemisphere);
             }
           }
         }}

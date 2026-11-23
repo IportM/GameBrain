@@ -53,7 +53,7 @@ export default function RegistrationQC({ children, revision, atlasRevision, onWh
         modalityVisible: false, modalitySliceData: null,
         annotationsEnabled: false, annotationsVisible: false,
         annotationOutlineSrc: undefined, maskOutlineSrc: undefined,
-        detailedHighlight: null, hoveredRegionId: null,
+        detailedHighlight: null, hoveredRegionId: null, selectedHighlights: undefined,
         connectivityProjectionSrc: undefined, connectivityInjectionSrc: undefined,
         connectivityInspectionEnabled: false,
         onHoverRegion: () => {}, onHoverDetailedRegion: undefined, onInspectRegion: undefined,

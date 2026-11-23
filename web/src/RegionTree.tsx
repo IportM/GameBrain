@@ -3,24 +3,29 @@ import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "
 import { ChevronDown, ChevronRight, LockKeyhole } from "lucide-react";
 
 import type { DetailedAnnotationStructure } from "./detailedAnnotations";
+import type { Hemisphere, SelectedRegion } from "./regionSelection";
 
 type RegionTreeProps = {
-  onHover: (structure: DetailedAnnotationStructure | null) => void;
-  onSelect: (structure: DetailedAnnotationStructure) => void;
-  displayedIds: ReadonlySet<number>;
-  onToggleDisplayed: (structure: DetailedAnnotationStructure) => void;
+  onHover: (structure: DetailedAnnotationStructure | null, hemisphere?: Hemisphere) => void;
+  onSelect: (structure: DetailedAnnotationStructure, additive?: boolean, hemisphere?: Hemisphere) => void;
   search: string;
   selectedId: number | null;
+  selectedIds?: ReadonlySet<number>;
+  selectedSides?: ReadonlyMap<number, string>;
+  hemisphereControls?: boolean;
+  selections?: readonly SelectedRegion[];
   structures: DetailedAnnotationStructure[];
 };
 
 function RegionTreeComponent({
   onHover,
   onSelect,
-  displayedIds,
-  onToggleDisplayed,
   search,
   selectedId,
+  selectedIds,
+  selectedSides,
+  hemisphereControls = false,
+  selections = [],
   structures,
 }: RegionTreeProps) {
   const { t } = useI18n();
@@ -38,7 +43,7 @@ function RegionTreeComponent({
       children.set(parentId, siblings);
     }
     for (const siblings of children.values()) {
-      siblings.sort((left, right) => left.name.localeCompare(right.name, "fr"));
+      siblings.sort((left, right) => left.name.localeCompare(right.name, "en"));
     }
     return {
       childrenByParent: children,
@@ -76,13 +81,13 @@ function RegionTreeComponent({
     return () => cancelAnimationFrame(frame);
   }, [expanded, selectedId]);
 
-  const normalizedSearch = search.trim().toLocaleLowerCase("fr");
+  const normalizedSearch = search.trim().toLocaleLowerCase("en");
   const searchVisibleIds = useMemo(() => {
     if (!normalizedSearch) return null;
     const visible = new Set<number>();
     for (const structure of structures) {
       const haystack = `${structure.name} ${structure.acronym} ${structure.id}`
-        .toLocaleLowerCase("fr");
+        .toLocaleLowerCase("en");
       if (!haystack.includes(normalizedSearch)) continue;
       for (const id of structure.path) {
         if (structureById.has(id)) visible.add(id);
@@ -115,20 +120,21 @@ function RegionTreeComponent({
 
   return (
     <div className="region-tree-shell">
-      <div className="region-tree" role="tree" aria-label={t("Arborescence des régions Allen")}>
+      <div className="region-tree" role="tree" aria-multiselectable={true} aria-label={t("Arborescence des régions Allen")}>
       {rows.map(({ depth, structure }) => {
         const children = childrenByParent.get(structure.id) ?? [];
         const isExpanded = searchVisibleIds !== null || expanded.has(structure.id);
+        const isSelected = selectedIds?.has(structure.id) ?? selectedId === structure.id;
         return (
           <div
-            className={`region-tree-row${selectedId === structure.id ? " is-selected" : ""}`}
+            className={`region-tree-row${isSelected ? " is-selected" : ""}${hemisphereControls ? " has-hemisphere-controls" : ""}`}
             key={structure.id}
             ref={selectedId === structure.id ? selectedRowRef : undefined}
-            onPointerEnter={() => onHover(structure)}
+            onPointerEnter={() => onHover(structure, "both")}
             onPointerLeave={() => onHover(null)}
             role="treeitem"
             aria-level={depth + 1}
-            aria-selected={selectedId === structure.id}
+            aria-selected={isSelected}
             aria-expanded={children.length > 0 ? isExpanded : undefined}
             style={{ "--tree-depth": Math.min(depth, 6) } as CSSProperties}
           >
@@ -151,13 +157,6 @@ function RegionTreeComponent({
             ) : (
               <span className="region-tree-toggle-spacer" />
             )}
-            <input
-              type="checkbox"
-              checked={displayedIds.has(structure.id)}
-              aria-label={t(`Afficher ${structure.name} dans la vue 3D`)}
-              title={t("Afficher ou masquer cette région dans la vue 3D")}
-              onChange={() => onToggleDisplayed(structure)}
-            />
             <span
               className="color-swatch"
               style={{ backgroundColor: structure.color }}
@@ -167,16 +166,32 @@ function RegionTreeComponent({
               type="button"
               className="region-tree-select"
               title={t(`${structure.name} (${structure.acronym}) · Allen ${structure.id}`)}
-              onClick={() => onSelect(structure)}
+              onPointerEnter={() => onHover(structure, "both")}
+              onFocus={() => onHover(structure, "both")}
+              onBlur={() => onHover(null)}
+              onClick={(event) => onSelect(structure, event.shiftKey, "both")}
             >
               <span>
                 <strong>
                   {structure.acronym}
-                  {selectedId === structure.id && <LockKeyhole size={12} aria-hidden="true" />}
+                  {isSelected && !hemisphereControls && selectedSides?.has(structure.id) && <span className="region-side-badge">{selectedSides.get(structure.id)}</span>}
+                  {isSelected && <LockKeyhole size={12} aria-hidden="true" />}
                 </strong>
                 <small>{structure.name}</small>
               </span>
             </button>
+            {hemisphereControls && <div className="region-tree-hemispheres" role="group" aria-label={`${structure.name} hemispheres`}>
+              {(["left", "right"] as const).map((side) => {
+                const label = side === "left" ? "Left" : "Right";
+                const selected = selections.some((entry) => entry.id === structure.id && ((entry.hemisphere ?? "both") === "both" || entry.hemisphere === side));
+                return <button type="button" key={side} aria-label={`${label} hemisphere: ${structure.name}`}
+                  title={`${label} hemisphere: ${structure.name}`} aria-pressed={selected}
+                  onPointerEnter={() => onHover(structure, side)}
+                  onPointerLeave={() => onHover(structure, "both")}
+                  onFocus={() => onHover(structure, side)} onBlur={() => onHover(null)}
+                  onClick={(event) => onSelect(structure, event.shiftKey, side)}>{side === "left" ? "L" : "R"}</button>;
+              })}
+            </div>}
           </div>
         );
       })}

@@ -65,24 +65,34 @@ export function ResponsiveCamera() {
   return null;
 }
 
-export function LayeredAtlasRenderer({ overlayVisible }: { overlayVisible: boolean }) {
+export function LayeredAtlasRenderer({ overlayVisible, connectivityVisible = false }: { overlayVisible: boolean; connectivityVisible?: boolean }) {
   const { camera, gl, scene } = useThree();
   useLayoutEffect(() => {
     scene.traverse((object) => {
-      if (object instanceof Light) object.layers.enable(SELECTED_REGION_LAYER);
+      if (object instanceof Light) {
+        object.layers.enable(SELECTED_REGION_LAYER);
+        object.layers.enable(2);
+      }
     });
   }, [scene]);
   useFrame(() => {
     camera.layers.set(0);
     gl.autoClear = true;
     gl.render(scene, camera);
-    if (overlayVisible) {
+    if (overlayVisible || connectivityVisible) {
       const background = scene.background;
       gl.autoClear = false;
       gl.clearDepth();
-      camera.layers.set(SELECTED_REGION_LAYER);
       scene.background = null;
-      gl.render(scene, camera);
+      if (overlayVisible) {
+        camera.layers.set(SELECTED_REGION_LAYER);
+        gl.render(scene, camera);
+      }
+      // Loaded experiment signal must remain readable over selected anatomy.
+      if (connectivityVisible) {
+        camera.layers.set(2);
+        gl.render(scene, camera);
+      }
       scene.background = background;
     }
     camera.layers.enableAll();
@@ -162,12 +172,12 @@ export function AtlasSliceSection({
     texture.needsUpdate = true;
   }, [texture]);
   return (
-    <mesh position={transform.position} quaternion={transform.quaternion} raycast={() => undefined} renderOrder={2}>
+    <mesh position={transform.position} quaternion={transform.quaternion} userData={{ sliceSection: true }} renderOrder={2}>
       <planeGeometry args={transform.size} />
       <shaderMaterial
         {...CUT_SURFACE_STENCIL}
         uniforms={uniforms}
-        side={sliceSectionSide(transform.quaternion, clippingPlane.normal)}
+        side={sliceSectionSide(transform.quaternion, clippingPlane.normal, importedManifest !== null)}
         depthTest
         depthWrite
         vertexShader={`varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`}

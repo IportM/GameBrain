@@ -32,6 +32,24 @@ test("hiding all connectivity clears previously drawn pixels", () => {
   assert.equal(cleared, 1);
 });
 
+test("2D contrast strengthens retained signals without changing the threshold or adding background", () => {
+  for (const opacity of [0, .5, 1]) {
+    for (const threshold of [0, .05, .2, .8]) {
+      const normal = connectivityAlphaTable(opacity, threshold);
+      const contrasted = connectivityAlphaTable(opacity, threshold, true);
+      assert.equal(contrasted[0], 0);
+      for (let alpha = 1; alpha < 256; alpha++) {
+        if (alpha / 255 < threshold || opacity === 0) assert.equal(contrasted[alpha], 0);
+        else {
+          assert.ok(contrasted[alpha] >= normal[alpha]);
+          assert.ok(contrasted[alpha] <= Math.round(255 * opacity));
+        }
+      }
+    }
+  }
+  assert.ok(connectivityAlphaTable(.85, .05, true)[60] > connectivityAlphaTable(.85, .05)[60]);
+});
+
 test("detailed region outlines preserve their thin edges, original colors and alpha", () => {
   const original = globalThis.ImageData;
   globalThis.ImageData = class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };

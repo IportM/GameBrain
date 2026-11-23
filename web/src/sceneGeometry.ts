@@ -15,10 +15,11 @@ export type SlicePlaneTransform = {
   size: [number, number];
 };
 
-export function sliceSectionSide(quaternion: Quaternion, clippingNormal: Vector3) {
+export function sliceSectionSide(quaternion: Quaternion, clippingNormal: Vector3, imported = false) {
   const frontNormal = new Vector3(0, 0, 1).applyQuaternion(quaternion);
-  // The anatomy group mirrors Y; the cut face points away from the retained half.
+  // Match the parent anatomy transform; the cut face points away from the retained half.
   frontNormal.y *= -1;
+  if (!imported) frontNormal.z *= -1;
   return frontNormal.dot(clippingNormal) > 0 ? BackSide : FrontSide;
 }
 

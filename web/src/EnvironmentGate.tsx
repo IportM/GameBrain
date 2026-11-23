@@ -6,17 +6,13 @@ import type { EnvironmentReport } from "./environmentTypes";
 export function EnvironmentStatus({ report, error, onRetry }: {
   report: EnvironmentReport | null; error: string | null; onRetry: () => void;
 }) {
-  const { t, language, setLanguage } = useI18n();
+  const { t } = useI18n();
   const busy = !error && (!report || report.status === "checking");
   const selected = report?.selected;
   return <main className="environment-screen">
     <section className="environment-dialog" aria-labelledby="environment-title" aria-busy={busy}>
       <header>
         <h1 id="environment-title">{t(busy ? "Vérification de l'installation" : "Installation à compléter")}</h1>
-        <div className="environment-language" role="group" aria-label={t("Langue de l'interface")}>
-          <button type="button" aria-pressed={language === "fr"} onClick={() => setLanguage("fr")}>FR</button>
-          <button type="button" aria-pressed={language === "en"} onClick={() => setLanguage("en")}>EN</button>
-        </div>
       </header>
       <div className="environment-body">
         {busy ? <p role="status">{t("Recherche des Python disponibles et vérification des bibliothèques…")}</p>

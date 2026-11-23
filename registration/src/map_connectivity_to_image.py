@@ -13,6 +13,7 @@ import numpy as np
 from resource_paths import portable_path, resolve_atlas_resource
 
 from prepare_connectivity_experiment import (
+    OVERLAY_FORMAT,
     export_overlays,
     injection_strength,
     projection_strength,
@@ -132,6 +133,8 @@ def main() -> None:
     )
     manifest = {
         "experiment_id": int(connectivity_manifest["experiment_id"]),
+        "source_resolution_um": source_resolution,
+        "overlay_format": OVERLAY_FORMAT,
         "space": "native",
         "slice_counts": counts,
         "volume_shape": volume_shape,

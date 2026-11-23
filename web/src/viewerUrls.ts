@@ -90,7 +90,8 @@ export function connectivityOverlayUrl(
     Math.max(0, Math.round(positionUm / manifest.resolution_um)),
   );
   const paddedIndex = paddedSliceIndex(connectivityIndex);
-  return `/api/connectivity/viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.webp?experiment=${manifest.experiment_id}&v=${revisionQuery(revision)}`;
+  const extension = manifest.overlay_format === "png" ? "png" : "webp";
+  return `/api/connectivity/viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${manifest.experiment_id}&v=${revisionQuery(revision)}`;
 }
 
 export function connectivityVolumeUrl(
@@ -108,9 +109,11 @@ export function nativeConnectivityOverlayUrl(
   revision: string | null,
   experimentId: number | null,
   nativeRevision: string | null,
+  overlayFormat: "png" | "webp" = "webp",
 ) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.webp?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}`;
+  const extension = overlayFormat === "png" ? "png" : "webp";
+  return `/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}`;
 }
 
 export function nativeConnectivityVolumeUrl(

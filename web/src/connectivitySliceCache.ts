@@ -79,13 +79,16 @@ export function loadConnectivityPixels(source: string, signal: AbortSignal): Pro
   });
 }
 
-export function connectivityAlphaTable(opacity: number, threshold: number) {
+export function connectivityAlphaTable(opacity: number, threshold: number, enhanceContrast = false) {
   const table = new Uint8ClampedArray(256);
   for (let alpha = 0; alpha < table.length; alpha += 1) {
     const strength = alpha / 255;
     if (strength < threshold) continue;
+    if (enhanceContrast && alpha === 0) continue;
     const visible = Math.min(1, Math.max(0, (strength - threshold) / Math.max(0.001, 1 - threshold)));
-    table[alpha] = Math.round(255 * opacity * (0.18 + 0.82 * Math.pow(visible, 0.7)));
+    table[alpha] = Math.round(255 * opacity * (enhanceContrast
+      ? 0.32 + 0.68 * Math.pow(visible, 0.45)
+      : 0.18 + 0.82 * Math.pow(visible, 0.7)));
   }
   return table;
 }

@@ -172,7 +172,7 @@ export default function ConnectivityVolume({
 
   if (!texture) return null;
   return (
-    <mesh position={center} material={material} renderOrder={renderOrder}>
+    <mesh position={center} material={material} renderOrder={renderOrder} onUpdate={(mesh) => mesh.layers.set(2)}>
       <boxGeometry args={[size.x, size.y, size.z]} />
     </mesh>
   );

@@ -13,6 +13,7 @@ import {
 } from "./atlas";
 import type { ConnectivityState } from "./data";
 import type { ModalityPalette } from "./modalityVolume";
+import { thresholdDensityDescription, thresholdDensityLabel } from "./connectivityDensity";
 
 type SliceToolbarProps = {
   inspectionMode?: boolean;
@@ -259,19 +260,28 @@ function SliceToolbarComponent({
               <span className="connectivity-range-limits" aria-hidden="true"><span>0 %</span><span>100 %</span></span>
             </label>
             <label className="connectivity-range">
-              <span>{t("Seuil du signal")} <output>{Math.round(connectivityThreshold * 100)}%</output></span>
+              <span className="connectivity-density-heading">Min. density <output
+                title={[
+                  "P = projections; I = injection.",
+                  "Minimum tracer-signal density per voxel, not a percentage of connected neurons. Weaker signals are hidden.",
+                  "Ranges: projections 0.01% to about 25%; injection 1% to 64% (display limits). ~ = approximate.",
+                ].join("\n")}
+              >~ {thresholdDensityLabel(connectivityThreshold, projectionVisible, injectionVisible)}</output></span>
               <input
                 type="range"
                 className="viewer-range"
                 aria-label={t("Seuil du signal de connectivité")}
-                aria-valuetext={`${Math.round(connectivityThreshold * 100)} %`}
+                aria-valuetext={thresholdDensityDescription(connectivityThreshold, projectionVisible, injectionVisible)}
                 style={{ "--range-progress": `${connectivityThreshold / 0.8 * 100}%` } as CSSProperties}
                 min="0"
                 max="80"
                 value={Math.round(connectivityThreshold * 100)}
                 onChange={(event) => onConnectivityThresholdChange(Number(event.currentTarget.value) / 100)}
               />
-              <span className="connectivity-range-limits" aria-hidden="true"><span>0 %</span><span>80 %</span></span>
+              <span className="connectivity-range-limits connectivity-density-limits" aria-hidden="true">
+                <span title={thresholdDensityDescription(0, projectionVisible, injectionVisible)}>{thresholdDensityLabel(0, projectionVisible, injectionVisible)}</span>
+                <span title={thresholdDensityDescription(0.8, projectionVisible, injectionVisible)}>{thresholdDensityLabel(0.8, projectionVisible, injectionVisible)}</span>
+              </span>
             </label>
           </div>
           </div>
@@ -347,7 +357,7 @@ function ConnectivityReadoutComponent({
       </div>
       {inspection ? (
         <>
-          <span className="connectivity-readout-region">
+          <span className="connectivity-readout-region" title={region ? `${region.acronym} · ${region.name}` : undefined}>
             {region ? `${region.acronym} · ${region.name}` : t("Région principale non identifiée")}
           </span>
           <dl>

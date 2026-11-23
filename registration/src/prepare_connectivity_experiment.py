@@ -23,6 +23,10 @@ PLANES = (
 )
 VOLUMES = ("projection_density", "injection_density", "data_mask")
 API_URL = "https://api.brain-map.org/grid_data/download_file/{experiment_id}"
+DEFAULT_RESOLUTION_UM = 25
+VOLUME_RESOLUTION_UM = 50
+PREPARATION_VERSION = 3
+OVERLAY_FORMAT = "png"
 ATLAS_CENTER_MM = np.asarray((7.50001, 3.394489, 5.687737), dtype=np.float32)
 
 
@@ -96,7 +100,10 @@ def download_volume(
 def extract_slice(
     volume: np.ndarray, axis: int, index: int, transpose: bool
 ) -> np.ndarray:
-    result = np.asarray(np.take(volume, index, axis=axis))
+    # Basic indexing avoids np.take's full-volume copy for Fortran-ordered NRRD arrays.
+    selection = [slice(None)] * volume.ndim
+    selection[axis] = index
+    result = np.asarray(volume[tuple(selection)])
     return result.T if transpose else result
 
 
@@ -179,7 +186,7 @@ def export_volume(
     strength: np.ndarray,
     resolution_um: int,
     output: Path,
-    target_resolution_um: int = 100,
+    target_resolution_um: int = VOLUME_RESOLUTION_UM,
 ) -> tuple[int, int, int]:
     pooled = downsample_strength(strength, resolution_um, target_resolution_um)
     texture_order = np.transpose(np.clip(pooled * 255, 0, 255).astype(np.uint8), (2, 1, 0))
@@ -212,6 +219,7 @@ def export_overlays(
     output: Path,
 ) -> dict[str, int]:
     counts: dict[str, int] = {}
+    started = perf_counter()
     total = sum(projection.shape[int(p["axis"])] for p in PLANES)
     done = 0
     report_progress("Préparation des coupes", 0, total)
@@ -235,11 +243,9 @@ def export_overlays(
                 (injection_output, injection_rgba(injection_slice, valid_slice)),
             ):
                 Image.fromarray(rgba, mode="RGBA").save(
-                    layer_output / f"{name}-{index:0{width}d}.webp",
-                    format="WEBP",
-                    lossless=True,
-                    method=0,
-                    exact=True,
+                    layer_output / f"{name}-{index:0{width}d}.{OVERLAY_FORMAT}",
+                    format="PNG",
+                    compress_level=3,
                 )
         with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as executor:
             for completed, _ in enumerate(executor.map(write_slice, range(count)), start=1):
@@ -248,7 +254,37 @@ def export_overlays(
                 if completed % 25 == 0 or completed == count:
                     print(f"[INFO] Coupes {name}: {completed}/{count}", flush=True)
         done += count
+    print(f"[OK] Slice extraction, color mapping and encoding: {perf_counter() - started:.1f} s", flush=True)
     return counts
+
+
+def ensure_annotation(path: Path, resolution: int) -> None:
+    if path.is_file() and path.stat().st_size > 0:
+        return
+    url = ("https://download.alleninstitute.org/informatics-archive/current-release/"
+           f"mouse_ccf/annotation/ccf_2017/annotation_{resolution}.nrrd")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".part")
+    print(f"[INFO] Downloading Allen CCF2017 annotation at {resolution} um (one-time resource)", flush=True)
+    report_progress("Downloading Allen annotation")
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "GameBrain/0.1"})
+        with urllib.request.urlopen(request, timeout=180) as response, temporary.open("wb") as stream:
+            total = int(response.headers.get("Content-Length", 0))
+            completed = 0
+            while block := response.read(512 * 1024):
+                stream.write(block)
+                completed += len(block)
+                report_progress("Downloading Allen annotation", completed, total or None, "bytes")
+        if total and completed != total:
+            raise ValueError("Incomplete Allen annotation download")
+        header = nrrd.read_header(str(temporary))
+        expected = np.rint(np.asarray([13200, 8000, 11400]) / resolution).astype(int)
+        if not np.array_equal(header.get("sizes"), expected):
+            raise ValueError("Unexpected Allen annotation dimensions")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def main() -> None:
@@ -256,7 +292,7 @@ def main() -> None:
         description="Télécharge et prépare une expérience Allen Connectivity."
     )
     parser.add_argument("--experiment-id", type=int, required=True)
-    parser.add_argument("--resolution", type=int, choices=(25, 50, 100), default=50)
+    parser.add_argument("--resolution", type=int, choices=(25, 50, 100), default=DEFAULT_RESOLUTION_UM)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--annotation-mask",
@@ -302,6 +338,8 @@ def main() -> None:
         / f"annotation_{args.resolution}.nrrd"
     )
     annotation_path = annotation_path.expanduser().resolve()
+    if args.annotation_mask is None:
+        ensure_annotation(annotation_path, args.resolution)
     if not annotation_path.is_file():
         raise ValueError(
             f"Masque anatomique Allen introuvable pour {args.resolution} µm : "
@@ -364,6 +402,8 @@ def main() -> None:
         args.resolution,
     )
     manifest = {
+        "preparation_version": PREPARATION_VERSION,
+        "overlay_format": OVERLAY_FORMAT,
         "experiment_id": args.experiment_id,
         "resolution_um": args.resolution,
         "shape": list(volumes["projection_density"].shape),
@@ -373,7 +413,7 @@ def main() -> None:
         "overlay_layers": ["projection", "injection"],
         "point_cloud_resolution_um": max(100, args.resolution),
         "point_clouds": point_clouds,
-        "volume_resolution_um": max(100, args.resolution),
+        "volume_resolution_um": max(VOLUME_RESOLUTION_UM, args.resolution),
         "volume_shape": list(projection_volume),
         "volumes_3d": {
             "projection": "volumes/projection.bin",

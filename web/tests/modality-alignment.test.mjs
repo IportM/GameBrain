@@ -24,14 +24,14 @@ test("import requires a same-session declaration AND explicit anatomical alignme
 test("same-session notice distinguishes anatomy from grid resampling", () => {
   const html = render("same");
   assert.match(html, /type="checkbox"/);
-  assert.match(html, /grille identique ne garantit pas/);
-  assert.match(html, /rééchantillonnage ne corrige pas/);
+  assert.match(html, /Matching grids do not guarantee/);
+  assert.match(html, /Resampling does not correct/);
 });
 
 test("other session requires selecting a registered RARE; uncertain session stays blocked", () => {
-  assert.match(render("other"), /Choisir une session recalée/);
+  assert.match(render("other"), /Choose a registered session/);
   assert.doesNotMatch(render("other"), /type="checkbox"/);
-  assert.match(render("unknown"), /Identifiez d/);
+  assert.match(render("unknown"), /First identify/);
   assert.doesNotMatch(render("unknown"), /type="checkbox"/);
 });
 
@@ -42,17 +42,17 @@ test("a registered session exposes its RARE and modality alignment confirmation"
     onSessionChange() {}, onAlignedChange() {}, onAddSession() {},
   }));
   assert.match(html, /ses2_RARE.nii.gz/);
-  assert.match(html, /Vérifier la RARE/);
+  assert.match(html, /Check RARE/);
   assert.match(html, /type="checkbox"/);
-  assert.match(html, /Ajouter une session \(RARE\)/);
+  assert.match(html, /Add a session \(RARE\)/);
   assert.doesNotMatch(html, /type="file"/);
 });
 
 test("the dedicated session form exposes one RARE picker without a collapsed menu", () => {
   const html = renderToStaticMarkup(createElement(SessionImport, { disabled: false, onRegister: async () => true }));
-  assert.match(html, /RARE de la nouvelle session/);
-  assert.match(html, /Recaler cette RARE/);
-  assert.match(html, /référence reste conservée/);
+  assert.match(html, /New session RARE/);
+  assert.match(html, /Register this RARE/);
+  assert.match(html, /reference RARE is preserved/);
   assert.equal((html.match(/type="file"/g) ?? []).length, 1);
-  assert.doesNotMatch(html, /<details|Nom de la modalité/);
+  assert.doesNotMatch(html, /<details|Modality name/);
 });
