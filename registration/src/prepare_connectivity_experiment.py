@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import urllib.request
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -14,6 +15,7 @@ from task_progress import report_progress
 import nrrd
 import numpy as np
 from PIL import Image
+from native_slices import plane_slice as native_plane_slice
 
 
 PLANES = (
@@ -89,6 +91,8 @@ def download_volume(
                     if perf_counter() - last_progress >= 5:
                         print(f"[INFO] {image}: {downloaded / 1024**2:.1f} Mio reçus", flush=True)
                         last_progress = perf_counter()
+            if downloaded == 0 or (total and downloaded != total):
+                raise ValueError(f"Incomplete Allen download: {image} ({downloaded}/{total} bytes)")
             if progress:
                 progress.update(image, downloaded, total or downloaded, True)
         temporary.replace(destination)
@@ -105,6 +109,15 @@ def extract_slice(
     selection[axis] = index
     result = np.asarray(volume[tuple(selection)])
     return result.T if transpose else result
+
+
+def read_cached_volume(path: Path) -> np.ndarray:
+    try:
+        return np.asarray(nrrd.read(path)[0])
+    except (nrrd.NRRDError, ValueError, EOFError, zlib.error) as error:
+        # This is GameBrain's downloaded copy, never a user-supplied image.
+        path.unlink(missing_ok=True)
+        raise ValueError(f"Invalid Allen volume: {path.name}. Retry to download it again.") from error
 
 
 def projection_strength(projection: np.ndarray, valid: np.ndarray) -> np.ndarray:
@@ -217,6 +230,8 @@ def export_overlays(
     injection: np.ndarray,
     valid_mask: np.ndarray,
     output: Path,
+    *,
+    native_space: bool = False,
 ) -> dict[str, int]:
     counts: dict[str, int] = {}
     started = perf_counter()
@@ -234,10 +249,15 @@ def export_overlays(
         injection_output = output / "overlays" / "injection" / name
         projection_output.mkdir(parents=True, exist_ok=True)
         injection_output.mkdir(parents=True, exist_ok=True)
+        def read_slice(volume: np.ndarray, index: int) -> np.ndarray:
+            if native_space:
+                return native_plane_slice(volume, name, index)
+            return extract_slice(volume, axis, index, transpose)
+
         def write_slice(index: int) -> None:
-            projection_slice = extract_slice(projection, axis, index, transpose)
-            injection_slice = extract_slice(injection, axis, index, transpose)
-            valid_slice = extract_slice(valid_mask, axis, index, transpose)
+            projection_slice = read_slice(projection, index)
+            injection_slice = read_slice(injection, index)
+            valid_slice = read_slice(valid_mask, index)
             for layer_output, rgba in (
                 (projection_output, projection_rgba(projection_slice, valid_slice)),
                 (injection_output, injection_rgba(injection_slice, valid_slice)),
@@ -294,6 +314,8 @@ def main() -> None:
     parser.add_argument("--experiment-id", type=int, required=True)
     parser.add_argument("--resolution", type=int, choices=(25, 50, 100), default=DEFAULT_RESOLUTION_UM)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--defer-publication", action="store_true",
+                        help="Leave the manifest pending for the server to validate and publish.")
     parser.add_argument(
         "--annotation-mask",
         type=Path,
@@ -323,7 +345,7 @@ def main() -> None:
 
     print("[INFO] Lecture des volumes et du masque anatomique", flush=True)
     report_progress("Lecture des volumes")
-    volumes = {image: np.asarray(nrrd.read(path)[0]) for image, path in paths.items()}
+    volumes = {image: read_cached_volume(path) for image, path in paths.items()}
     shapes = {image: volume.shape for image, volume in volumes.items()}
     if len(set(shapes.values())) != 1:
         raise ValueError(f"Grilles Allen incompatibles : {shapes}")
@@ -354,6 +376,8 @@ def main() -> None:
         )
     valid_mask = (volumes["data_mask"] > 0) & (annotation > 0)
 
+    if not args.defer_publication:
+        (web / "manifest.json").unlink(missing_ok=True)
     slices_started = perf_counter()
     print("[INFO] Préparation des coupes sans perte", flush=True)
     counts = export_overlays(
@@ -427,10 +451,13 @@ def main() -> None:
         "volumes": {image: path.relative_to(output).as_posix() for image, path in paths.items()},
     }
     web.mkdir(parents=True, exist_ok=True)
-    (web / "manifest.json").write_text(
+    manifest_path = web / ("manifest.pending.json" if args.defer_publication else "manifest.json")
+    temporary = manifest_path.with_suffix(".json.part")
+    temporary.write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
+    temporary.replace(manifest_path)
     print(f"[OK] Expérience Allen {args.experiment_id} prête : {web}", flush=True)
     print(f"[OK] Durée totale: {perf_counter() - started:.1f} s", flush=True)
 

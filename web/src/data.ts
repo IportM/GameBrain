@@ -69,6 +69,7 @@ export type ConnectivityState = {
   hasNativeViewerAssets: boolean;
   nativeViewerManifest: {
     overlay_format?: "png" | "webp";
+    overlay_orientation?: "native-slice";
     experiment_id: number;
     slice_counts: Record<SlicePlane, number>;
     volume_shape?: [number, number, number];
@@ -97,6 +98,20 @@ export type ImportedPlane = {
 };
 
 export type ImportedManifest = {
+  import_mode?: "native";
+  native?: {
+    image_kind?: "scalar" | "rgb";
+    fa?: { version: string; source_file: string; path: string; reference_path: string; window: [number, number]; range: [number, number] };
+    shape: [number, number, number];
+    affine_mm: number[][];
+    source_shape: number[];
+    source_affine: number[][];
+    source_units: string;
+    assumed_mm: boolean;
+    spacing_mm: [number, number, number];
+    window: [number, number];
+    range: [number, number];
+  };
   shape: [number, number, number];
   spacing_mm: [number, number, number];
   size_mm: [number, number, number];

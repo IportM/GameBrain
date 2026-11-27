@@ -7,7 +7,7 @@ import nibabel as nib
 import numpy as np
 from PIL import Image
 
-from export_native_labels_web import PLANES, plane_slice
+from native_slices import PLANES, display_grid, plane_slice
 
 
 def export_qc(registration: Path) -> None:
@@ -33,8 +33,8 @@ def export_qc(registration: Path) -> None:
     low, high = np.percentile(template[valid], [1, 99])
     gray = (np.clip((np.nan_to_num(template) - low) / max(float(high - low), 1e-6), 0, 1) * 255).astype(np.uint8)
     # Match the native import / native annotation display convention exactly.
-    gray = np.flip(np.transpose(gray, (1, 2, 0)), axis=(0, 1))
-    mask = np.flip(np.transpose(valid, (1, 2, 0)), axis=(0, 1))
+    gray = display_grid(gray)
+    mask = display_grid(valid)
     for plane, definition in PLANES.items():
         count = gray.shape[definition["axis"]]
         directory = output / plane

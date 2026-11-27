@@ -56,15 +56,15 @@ function maskValueAt(mask: SliceMaskData, pixel: number, rgbEncoded: boolean) {
     : mask.pixels[offset];
 }
 
+type ConnectivitySample = { projection: number | null; injection: number | null };
+
 export type ConnectivityInspection = {
   plane: SlicePlane;
   index: number;
   regionId: number | null;
-  projection: number;
-  injection: number;
+  strengths: ConnectivitySample;
 };
 
-type ConnectivitySample = Pick<ConnectivityInspection, "projection" | "injection">;
 type ConnectivitySampler = (horizontal: number, vertical: number) => ConnectivitySample;
 
 type ConnectivityLayer = ConnectivityPixels & {
@@ -124,7 +124,7 @@ function ConnectivityOverlay({
       return;
     }
     onSamplerChange((horizontal, vertical) => {
-      const sample: ConnectivitySample = { projection: 0, injection: 0 };
+      const sample: ConnectivitySample = { projection: null, injection: null };
       for (const layer of layers) {
         const x = Math.min(layer.width - 1, Math.max(0, Math.floor(horizontal * layer.width)));
         const y = Math.min(layer.height - 1, Math.max(0, Math.floor(vertical * layer.height)));
@@ -500,16 +500,14 @@ function InteractiveSlice({
   ): ConnectivityInspection | null => {
     const sampler = connectivitySamplerRef.current;
     if (!connectivityInspectionEnabled || !position || !sampler) return null;
-    const sample = sampler(position.horizontal, position.vertical);
-    const projection = sample.projection >= connectivityThreshold ? sample.projection : 0;
-    const injection = sample.injection >= connectivityThreshold ? sample.injection : 0;
-    if (projection === 0 && injection === 0) return null;
+    const strengths = sampler(position.horizontal, position.vertical);
+    const strongest = Math.max(strengths.projection ?? 0, strengths.injection ?? 0);
+    if (strongest === 0 || strongest < connectivityThreshold) return null;
     return {
       plane,
       index,
       regionId: regionAtPosition(position),
-      projection,
-      injection,
+      strengths,
     };
   };
 

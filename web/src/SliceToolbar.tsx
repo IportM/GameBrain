@@ -1,4 +1,5 @@
 import { useI18n } from "./i18n";
+import SliceLayerToggle from "./SliceLayerToggle";
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { Check, MapPin } from "lucide-react";
 
@@ -13,7 +14,7 @@ import {
 } from "./atlas";
 import type { ConnectivityState } from "./data";
 import type { ModalityPalette } from "./modalityVolume";
-import { thresholdDensityDescription, thresholdDensityLabel } from "./connectivityDensity";
+import { sampleDensityLabel, thresholdDensityDescription, thresholdDensityLabel } from "./connectivityDensity";
 
 type SliceToolbarProps = {
   inspectionMode?: boolean;
@@ -125,15 +126,7 @@ function SliceToolbarComponent({
         {viewerSource === "allen" ? (
           <>
             <div className="slice-layer-controls" aria-label={t("Affichage des annotations Allen")}>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={showAllenRegionColors}
-                  onChange={(event) => onShowAllenRegionColorsChange(event.currentTarget.checked)}
-                />
-                <span className="layer-color is-allen" aria-hidden="true" />
-                <span>{t("Régions")}</span>
-              </label>
+              <SliceLayerToggle checked={showAllenRegionColors} onChange={onShowAllenRegionColorsChange} />
             </div>
             <div className="resolution-selector" role="group" aria-label={t("Résolution des coupes")}>
               {SLICE_RESOLUTIONS.map((resolution) => (
@@ -160,15 +153,7 @@ function SliceToolbarComponent({
               <span>{t("Cerveau seul")}</span>
             </label>
             {subjectAnnotationsAvailable && (
-              <label>
-                <input
-                  type="checkbox"
-                  checked={showImportedAnnotations}
-                  onChange={(event) => onShowImportedAnnotationsChange(event.currentTarget.checked)}
-                />
-                <span className="layer-color is-allen" aria-hidden="true" />
-                <span>{t("Régions")}</span>
-              </label>
+              <SliceLayerToggle checked={showImportedAnnotations} onChange={onShowImportedAnnotationsChange} />
             )}
             <label>
               <input
@@ -335,6 +320,7 @@ export const SliceToolbar = memo(SliceToolbarComponent);
 
 type ConnectivityReadoutProps = {
   inspection: ConnectivityInspection | null;
+  threshold: number;
   pinned: boolean;
   region: RegionDefinition | null;
   onClear: () => void;
@@ -342,6 +328,7 @@ type ConnectivityReadoutProps = {
 
 function ConnectivityReadoutComponent({
   inspection,
+  threshold,
   pinned,
   region,
   onClear,
@@ -360,14 +347,14 @@ function ConnectivityReadoutComponent({
           <span className="connectivity-readout-region" title={region ? `${region.acronym} · ${region.name}` : undefined}>
             {region ? `${region.acronym} · ${region.name}` : t("Région principale non identifiée")}
           </span>
-          <dl>
+          <dl title="Approximate Allen tracer density per voxel.">
             <div>
               <dt>{t("Projection")}</dt>
-              <dd>{Math.round(inspection.projection * 100)}%</dd>
+              <dd>{sampleDensityLabel(inspection.strengths.projection, "projection", threshold)}</dd>
             </div>
             <div>
               <dt>{t("Injection")}</dt>
-              <dd>{Math.round(inspection.injection * 100)}%</dd>
+              <dd>{sampleDensityLabel(inspection.strengths.injection, "injection", threshold)}</dd>
             </div>
           </dl>
         </>

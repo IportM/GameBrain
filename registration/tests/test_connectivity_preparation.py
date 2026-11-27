@@ -16,6 +16,31 @@ import prepare_connectivity_experiment as preparation
 
 
 class ConnectivityPreparationTests(unittest.TestCase):
+    def test_short_download_is_not_cached_and_an_intact_volume_is_reused(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            target = Path(directory) / "projection_density_25.nrrd"
+            short, complete = io.BytesIO(b"abc"), io.BytesIO(b"abcdef")
+            short.headers = complete.headers = {"Content-Length": "6"}
+            with patch.object(preparation.urllib.request, "urlopen", side_effect=[short, complete]) as opened:
+                with self.assertRaisesRegex(ValueError, "Incomplete Allen download"):
+                    preparation.download_volume(42, "projection_density", 25, target)
+                self.assertFalse(target.exists())
+                self.assertFalse(target.with_suffix(".nrrd.part").exists())
+                preparation.download_volume(42, "projection_density", 25, target)
+                preparation.download_volume(42, "projection_density", 25, target)
+                self.assertEqual(opened.call_count, 2)
+                self.assertEqual(target.read_bytes(), b"abcdef")
+
+    def test_only_an_unreadable_cached_grid_is_discarded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad, good = (Path(directory) / f"{name}_25.nrrd" for name in ["injection_density", "projection_density"])
+            good.write_bytes(b"other volume")
+            bad.write_bytes(b"not an NRRD")
+            with self.assertRaisesRegex(ValueError, "Retry to download"):
+                preparation.read_cached_volume(bad)
+            self.assertFalse(bad.exists())
+            self.assertEqual(good.read_bytes(), b"other volume")
+
     def test_lossless_png_preserves_every_channel_including_transparent_pixels(self):
         rgba = np.random.default_rng(42).integers(0, 256, (53, 79, 4), dtype=np.uint8)
         rgba[::2, :, 3] = 0
@@ -59,6 +84,28 @@ class ConnectivityPreparationTests(unittest.TestCase):
                             self.assertEqual(image.format, "PNG")
                             np.testing.assert_array_equal(np.asarray(image.convert("RGBA")), expected)
 
+    def test_native_overlays_land_on_the_anatomical_pixel_in_each_plane(self):
+        from export_import_web import plane_slice
+
+        volume = np.zeros((9, 7, 5), dtype=np.float32)
+        volume[1, 3, 2] = 1
+        volume[5, 3, 2] = 1
+        support = np.ones_like(volume, dtype=bool)
+        support[5, 3, 2] = False
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            target = Path(directory)
+            preparation.export_overlays(volume, volume, support, target, native_space=True)
+            for name, index, expected_yx in [
+                ("coronal", 1, [3, 2]), ("sagittal", 2, [3, 7]), ("axial", 3, [1, 2]),
+            ]:
+                anatomy = plane_slice(volume * support, name, index)
+                self.assertEqual(np.argwhere(anatomy).tolist(), [expected_yx])
+                for layer in ("projection", "injection"):
+                    with self.subTest(name=name, layer=layer), Image.open(
+                        target / "overlays" / layer / name / f"{name}-{index:03d}.png"
+                    ) as image:
+                        np.testing.assert_array_equal(np.asarray(image)[..., 3], anatomy * 255)
+
     def test_three_downloads_start_concurrently(self):
         barrier = threading.Barrier(3)
         calls = []
@@ -88,6 +135,28 @@ class ConnectivityPreparationTests(unittest.TestCase):
             self.assertEqual(manifest["volume_resolution_um"], 50)
             self.assertEqual(manifest["preparation_version"], 3)
             self.assertEqual(manifest["overlay_format"], "png")
+
+    def test_server_preparation_leaves_only_a_pending_manifest(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()):
+            output = Path(directory)
+            raw = output / "raw"
+            raw.mkdir()
+            volume = np.ones((4, 6, 8), dtype=np.float32)
+            for image in preparation.VOLUMES:
+                preparation.nrrd.write(str(raw / f"{image}_25.nrrd"), volume)
+            annotation = output / "annotation.nrrd"
+            preparation.nrrd.write(str(annotation), volume)
+            arguments = ["prepare", "--experiment-id", "42", "--output", str(output),
+                         "--annotation-mask", str(annotation), "--defer-publication"]
+            with patch.object(sys, "argv", arguments), patch.object(preparation.urllib.request, "urlopen") as network:
+                preparation.main()
+                network.assert_not_called()
+            web = output / "web"
+            manifest = json.loads((web / "manifest.pending.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["slice_counts"], {"coronal": 4, "axial": 6, "sagittal": 8})
+            self.assertTrue((web / "overlays/injection/axial/axial-005.png").is_file())
+            self.assertEqual((web / "volumes/projection.bin").stat().st_size, np.prod(manifest["volume_shape"]))
+            self.assertFalse((web / "manifest.json").exists())
 
     def test_25um_signal_is_max_pooled_into_50um_volume_without_axis_swap(self):
         source = np.zeros((4, 4, 4), dtype=np.float32)

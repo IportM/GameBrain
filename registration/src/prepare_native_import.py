@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 from task_progress import report_progress
+from native_reference import working_reference
 
 
 def require_module(name: str) -> None:
@@ -42,6 +43,8 @@ def main() -> None:
     work.mkdir(parents=True, exist_ok=True)
     mask = work / "brain_mask.nii.gz"
     brain = work / "brain_extracted.nii.gz"
+    source = args.input.resolve()
+    reference = working_reference(source, work / "reference-ras.nii.gz")
 
     run_stage(
         "Extraction du cerveau",
@@ -49,7 +52,7 @@ def main() -> None:
             sys.executable,
             str(source_dir / "extract_mouse_brain.py"),
             "--input",
-            str(args.input.resolve()),
+            str(reference),
             "--mask-output",
             str(mask),
             "--brain-output",
@@ -64,11 +67,12 @@ def main() -> None:
             sys.executable,
             str(source_dir / "export_import_web.py"),
             "--input",
-            str(args.input.resolve()),
+            str(reference),
             "--mask",
             str(mask),
             "--output",
             str(output),
+            *(["--reindexed-reference"] if reference != source else []),
         ],
     )
 

@@ -16,6 +16,17 @@ export type SliceResolution = 10 | 25 | 50;
 export type Slice3DMode = "none" | "plane" | "clip";
 export type ClipDirection = "negative" | "positive";
 
+// Anatomical sides of the Allen ML axis, independent of camera orientation.
+export const ALLEN_ML_SIDES = { negative: "left", positive: "right" } as const;
+
+export function retainedSideLabel(plane: SlicePlane, direction: ClipDirection, source: "allen" | "subject") {
+  if (plane === "coronal") return direction === "negative" ? "Anterior" : "Posterior";
+  if (plane === "axial") return direction === "negative" ? "Superior" : "Inferior";
+  // Preserve the existing native convention; it is not derived from Allen CCF.
+  if (source === "subject") return direction === "negative" ? "Right" : "Left";
+  return ALLEN_ML_SIDES[direction] === "left" ? "Left" : "Right";
+}
+
 export const SLICE_RESOLUTIONS: SliceResolution[] = [10, 25, 50];
 
 type SliceDefinition = {
@@ -23,8 +34,6 @@ type SliceDefinition = {
   title: string;
   sizeMm: number;
   meshCenterMm: number;
-  negativeSide: string;
-  positiveSide: string;
 };
 
 export const SLICE_PLANES: Record<SlicePlane, SliceDefinition> = {
@@ -33,24 +42,18 @@ export const SLICE_PLANES: Record<SlicePlane, SliceDefinition> = {
     title: "Coupe coronale",
     sizeMm: ATLAS_SIZE_MM[0],
     meshCenterMm: 7.50001,
-    negativeSide: "Antérieur",
-    positiveSide: "Postérieur",
   },
   sagittal: {
     label: "Sagittale",
     title: "Coupe sagittale",
     sizeMm: ATLAS_SIZE_MM[2],
     meshCenterMm: 5.687737,
-    negativeSide: "Droit",
-    positiveSide: "Gauche",
   },
   axial: {
     label: "Axiale",
     title: "Coupe axiale",
     sizeMm: ATLAS_SIZE_MM[1],
     meshCenterMm: 3.394489,
-    negativeSide: "Supérieur",
-    positiveSide: "Inférieur",
   },
 };
 
@@ -62,6 +65,11 @@ export function resolutionMm(resolution: SliceResolution) {
 
 export function sliceCount(plane: SlicePlane, resolution: SliceResolution) {
   return Math.round(SLICE_PLANES[plane].sizeMm / resolutionMm(resolution));
+}
+
+// Allen grids share their origin, not their final voxel centre.
+export function nearestAllenSliceIndex(positionUm: number, spacingUm: number, count: number) {
+  return Math.max(0, Math.min(count - 1, Math.round(positionUm / spacingUm)));
 }
 
 export function sliceUrl(plane: SlicePlane, index: number, resolution: SliceResolution) {

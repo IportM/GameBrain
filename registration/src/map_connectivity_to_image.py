@@ -11,6 +11,7 @@ import nrrd
 import numpy as np
 
 from resource_paths import portable_path, resolve_atlas_resource
+from native_slices import display_grid
 
 from prepare_connectivity_experiment import (
     OVERLAY_FORMAT,
@@ -23,10 +24,6 @@ from prepare_connectivity_experiment import (
 def registration_grid(data: np.ndarray, step: int) -> np.ndarray:
     sampled = np.asarray(data[::step, ::step, ::step], dtype=np.float32)
     return np.flip(np.transpose(sampled, (2, 0, 1)), axis=(1, 2)).copy()
-
-
-def display_grid(data: np.ndarray) -> np.ndarray:
-    return np.flip(np.transpose(data, (1, 2, 0)), axis=(0, 1)).copy()
 
 
 def export_volume(strength: np.ndarray, output: Path) -> list[int]:
@@ -120,7 +117,7 @@ def main() -> None:
     projection = display_grid(native_volumes["projection_density"])
     injection = display_grid(native_volumes["injection_density"])
     display_valid = display_grid(valid)
-    counts = export_overlays(projection, injection, display_valid, web)
+    counts = export_overlays(projection, injection, display_valid, web, native_space=True)
     report_progress("Préparation du modèle 3D")
     projection_signal = projection_strength(projection, display_valid)
     injection_signal = injection_strength(injection, display_valid)
@@ -135,6 +132,7 @@ def main() -> None:
         "experiment_id": int(connectivity_manifest["experiment_id"]),
         "source_resolution_um": source_resolution,
         "overlay_format": OVERLAY_FORMAT,
+        "overlay_orientation": "native-slice",
         "space": "native",
         "slice_counts": counts,
         "volume_shape": volume_shape,

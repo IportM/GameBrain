@@ -6,12 +6,11 @@ import {
   useMemo,
   useRef,
   useState,
-  type ComponentRef,
-  type MutableRefObject,
 } from "react";
 import { Canvas, type ThreeEvent, useThree } from "@react-three/fiber";
-import { Environment, Html, OrbitControls, useGLTF } from "@react-three/drei";
-import { MOUSE, Plane, SRGBColorSpace, Vector3 } from "three";
+import { Environment, useGLTF } from "@react-three/drei";
+import { SRGBColorSpace, type Vector3 } from "three";
+import ViewerOrbitControls, { type CameraViewStore } from "./ViewerOrbitControls";
 
 import ConnectivityVolume from "./ConnectivityVolume";
 import { connectivityCutMask } from "./cutSurfaceMask";
@@ -20,6 +19,7 @@ import { clearConnectivityVolumeCache } from "./connectivityVolumeCache";
 import { previewSelectionHemisphere, selectionHemisphere, type SelectedRegion } from "./regionSelection";
 import type { Hemisphere } from "./regionSelection";
 import { atlasPointHemisphere } from "./hemisphereGeometry";
+import { sliceClippingPlane } from "./sceneGeometry";
 import { atlasSurfaceLocation, slicePixel, sliceRegionAt, visibleSceneHit, type SceneHit } from "./scenePicking";
 import { loadConnectivityPixels, type ConnectivityPixels } from "./connectivitySliceCache";
 import {
@@ -57,83 +57,9 @@ import { detailedAnnotationMaskUrl, type DetailedAnnotationStructure } from "./d
 
 export type ViewerSource = "allen" | "subject";
 
-function AnatomicalMarkers() {
-  const directions = [
-    { label: "A", name: "Anterior", axis: 0, high: false },
-    { label: "P", name: "Posterior", axis: 0, high: true },
-    { label: "D", name: "Dorsal", axis: 1, high: false },
-    { label: "V", name: "Ventral", axis: 1, high: true },
-    { label: "L", name: "Left", axis: 2, high: false },
-    { label: "R", name: "Right", axis: 2, high: true },
-  ];
-  return directions.map(({ label, name, axis, high }) => {
-    const position = ATLAS_SIZE_MM.map((size, index) => size / 2 - MESH_CENTER_MM[index]) as [number, number, number];
-    position[axis] = (high ? ATLAS_SIZE_MM[axis] + 0.6 : -0.6) - MESH_CENTER_MM[axis];
-    return <Html key={label} position={position} center zIndexRange={[2, 0]} style={{ pointerEvents: "none", userSelect: "none" }}>
-      <span aria-label={name} style={{ color: "#c0dae0", fontSize: 12, fontWeight: 700, textShadow: "0 1px 3px #000" }}>{label}</span>
-    </Html>;
-  });
-}
-
-type SavedCameraView = {
-  position: [number, number, number];
-  target: [number, number, number];
-};
-
-type CameraViewStore = Record<ViewerSource, SavedCameraView | null>;
-
-function IndependentOrbitControls({
-  source,
-  views,
-  resetRevision,
-}: {
-  source: ViewerSource;
-  views: MutableRefObject<CameraViewStore>;
-  resetRevision: number;
-}) {
-  const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
-  const { camera } = useThree();
-  const lastReset = useRef(resetRevision);
-
-  useEffect(() => {
-    if (lastReset.current !== resetRevision) {
-      views.current[source] = null;
-      lastReset.current = resetRevision;
-    }
-    const saved = views.current[source];
-    const position = saved?.position ?? [15, 13, 16];
-    const target = saved?.target ?? [0, 0, 0];
-    camera.position.set(...position);
-    controls.current?.target.set(...target);
-    controls.current?.update();
-  }, [camera, source, views, resetRevision]);
-
-  return (
-    <OrbitControls
-      ref={controls}
-      makeDefault
-      enablePan
-      minDistance={8}
-      maxDistance={50}
-      dampingFactor={0.08}
-      mouseButtons={{
-        LEFT: MOUSE.ROTATE,
-        MIDDLE: MOUSE.PAN,
-        RIGHT: MOUSE.PAN,
-      }}
-      onChange={() => {
-        if (!controls.current) return;
-        views.current[source] = {
-          position: camera.position.toArray() as [number, number, number],
-          target: controls.current.target.toArray() as [number, number, number],
-        };
-      }}
-    />
-  );
-}
-
 function AtlasScene({
   cameraResetRevision,
+  cameraViews,
   activePlane,
   annotationRevision,
   baseOpacity,
@@ -189,6 +115,7 @@ function AtlasScene({
   wholeBrainVisible,
 }: {
   cameraResetRevision: number;
+  cameraViews: { current: CameraViewStore };
   activePlane: SlicePlane;
   annotationRevision: string | null;
   baseOpacity: number;
@@ -243,7 +170,6 @@ function AtlasScene({
   visibility: Record<number, boolean>;
   wholeBrainVisible: boolean;
 }) {
-  const cameraViews = useRef<CameraViewStore>({ allen: null, subject: null });
   const subjectHoverTimer = useRef<number | null>(null);
   const subjectPickSequence = useRef(0);
   const clickPickSequence = useRef(0);
@@ -273,34 +199,11 @@ function AtlasScene({
     clearConnectivityVolumeCache("/api/connectivity/native-viewer/");
   }, [subjectRevision]);
   const clippingPlane = useMemo(() => {
-    const plane = new Plane();
     const offset = importedManifest
       ? (sliceIndex - (importedManifest.slice_counts[activePlane] - 1) / 2) *
         importedManifest.planes[activePlane].spacing_mm
       : sliceIndex * resolutionMm(sliceResolution) - SLICE_PLANES[activePlane].meshCenterMm;
-    const normal =
-      activePlane === "coronal"
-        ? new Vector3(1, 0, 0)
-        : activePlane === "sagittal"
-          ? new Vector3(0, 0, 1)
-          : new Vector3(0, 1, 0);
-    const point =
-      activePlane === "coronal"
-        ? new Vector3(offset, 0, 0)
-        : activePlane === "sagittal"
-          ? new Vector3(0, 0, offset)
-          : new Vector3(0, offset, 0);
-
-    if (clipDirection === "negative") {
-      normal.multiplyScalar(-1);
-    }
-    normal.y *= -1;
-    point.y *= -1;
-    if (source === "allen") {
-      normal.z *= -1;
-      point.z *= -1;
-    }
-    return plane.setFromNormalAndCoplanarPoint(normal, point);
+    return sliceClippingPlane(activePlane, offset, clipDirection, source);
   }, [activePlane, clipDirection, importedManifest, sliceIndex, sliceResolution, source]);
   const detailedRegionIsMajor = detailedRegion !== null && REGION_BY_ID.has(detailedRegion.id);
   const highlightedMajorIds = new Set(selectedMajorRegionIds);
@@ -580,7 +483,6 @@ function AtlasScene({
         <group scale={source === "allen" ? ALLEN_SCENE_SCALE : SUBJECT_SCENE_SCALE} onClick={handleClick} onPointerMove={handlePointerMove} onPointerOut={(event) => {
           if (slice3DMode !== "clip" || event.intersections.length === 0) clearPointerHover();
         }}>
-          {source === "allen" && <AnatomicalMarkers />}
           {experimentExplorerActive && (
             <ExperimentMarkers
               experiments={experiments}
@@ -769,7 +671,8 @@ function AtlasScene({
         </group>
         <Environment preset="studio" environmentIntensity={0.35} />
       </Suspense>
-      <IndependentOrbitControls source={source} views={cameraViews} resetRevision={cameraResetRevision} />
+      <ViewerOrbitControls source={source} views={cameraViews} resetRevision={cameraResetRevision}
+        revision={source === "subject" ? subjectRevision ?? "" : ""} />
     </Canvas>
   );
 }

@@ -3,8 +3,8 @@ import type { SlicePlane } from "./atlas";
 // Allen CCF axes are AP/DV/ML, with ML increasing from left to right.
 // Verified against hemisphere-tagged injection records; slices are not mirrored.
 export const ALLEN_SLICE_ORIENTATION: Record<SlicePlane, { top: string; bottom: string; left: string; right: string }> = {
-  coronal: { top: "Dorsal", bottom: "Ventral", left: "Left", right: "Right" },
-  sagittal: { top: "Dorsal", bottom: "Ventral", left: "Anterior", right: "Posterior" },
+  coronal: { top: "Superior", bottom: "Inferior", left: "Left", right: "Right" },
+  sagittal: { top: "Superior", bottom: "Inferior", left: "Anterior", right: "Posterior" },
   axial: { top: "Anterior", bottom: "Posterior", left: "Left", right: "Right" },
 };
 

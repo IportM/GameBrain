@@ -10,6 +10,14 @@ export function thresholdDensityPercent(threshold: number, layer: ConnectivityLa
 }
 
 const densityFormat = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 3 });
+const sampleFormat = new Intl.NumberFormat("en-GB", { maximumSignificantDigits: 2 });
+
+export function sampleDensityLabel(strength: number | null, layer: ConnectivityLayer, threshold: number): string {
+  if (strength === null) return "Off";
+  if (strength === 0) return "No signal";
+  if (strength < threshold) return "Below min.";
+  return `~${sampleFormat.format(thresholdDensityPercent(strength, layer))}%`;
+}
 
 export function thresholdDensityLabel(threshold: number, projection: boolean, injection: boolean): string {
   const layers: ConnectivityLayer[] = [];

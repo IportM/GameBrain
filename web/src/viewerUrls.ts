@@ -1,5 +1,5 @@
-import type { SlicePlane, SliceResolution } from "./atlas";
-import type { ConnectivityManifest } from "./data";
+import { nearestAllenSliceIndex, type SlicePlane, type SliceResolution } from "./atlas";
+import type { ConnectivityManifest, ConnectivityState } from "./data";
 
 function paddedSliceIndex(index: number) {
   return index.toString().padStart(3, "0");
@@ -75,6 +75,11 @@ export function subjectAllenDetailedRegionUrl(regionId: number, revision: string
   return `/api/allen-registration/viewer/detailed-regions/${regionId}.glb?v=${revisionQuery(revision)}`;
 }
 
+export function nativeRegionMeshUrl(regionId: number, revision: string, hemisphere: "left" | "right" | "both" = "both") {
+  const suffix = hemisphere === "both" ? "" : `-${hemisphere}`;
+  return `/api/allen-registration/viewer/detailed-regions/${regionId}${suffix}.glb?v=${revisionQuery(revision)}`;
+}
+
 export function connectivityOverlayUrl(
   layer: "projection" | "injection",
   plane: SlicePlane,
@@ -83,11 +88,8 @@ export function connectivityOverlayUrl(
   manifest: ConnectivityManifest,
   revision: string | null,
 ) {
-  const positionUm = atlasIndex * atlasResolution;
-  const count = manifest.slice_counts[plane];
-  const connectivityIndex = Math.min(
-    count - 1,
-    Math.max(0, Math.round(positionUm / manifest.resolution_um)),
+  const connectivityIndex = nearestAllenSliceIndex(
+    atlasIndex * atlasResolution, manifest.resolution_um, manifest.slice_counts[plane],
   );
   const paddedIndex = paddedSliceIndex(connectivityIndex);
   const extension = manifest.overlay_format === "png" ? "png" : "webp";
@@ -109,11 +111,13 @@ export function nativeConnectivityOverlayUrl(
   revision: string | null,
   experimentId: number | null,
   nativeRevision: string | null,
-  overlayFormat: "png" | "webp" = "webp",
+  manifest?: Pick<NonNullable<ConnectivityState["nativeViewerManifest"]>, "overlay_format" | "overlay_orientation"> | null,
 ) {
   const paddedIndex = paddedSliceIndex(index);
-  const extension = overlayFormat === "png" ? "png" : "webp";
-  return `/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}`;
+  const extension = manifest?.overlay_format ?? "webp";
+  // A client-only fragment distinguishes legacy pixels in the decoded-slice cache.
+  const orientation = plane === "sagittal" && !manifest?.overlay_orientation ? "#flip-x" : "";
+  return `/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}${orientation}`;
 }
 
 export function nativeConnectivityVolumeUrl(

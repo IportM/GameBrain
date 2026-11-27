@@ -11,18 +11,10 @@ from scipy import ndimage
 from skimage import measure
 
 
+from native_slices import PLANES, display_grid, plane_slice
+
+
 REGION_IDS = (315, 1089, 512, 703, 698, 477, 803, 549, 1097, 313, 771, 354)
-PLANES = {
-    "coronal": {"axis": 0, "transpose": False},
-    "sagittal": {"axis": 2, "transpose": True},
-    "axial": {"axis": 1, "transpose": False},
-}
-
-
-def plane_slice(volume: np.ndarray, plane: str, index: int) -> np.ndarray:
-    image = np.take(volume, index, axis=int(PLANES[plane]["axis"]))
-    result = np.asarray(image).T if PLANES[plane]["transpose"] else np.asarray(image)
-    return np.fliplr(result) if plane == "sagittal" else result
 
 
 def build_lookup(structures: list[dict]) -> tuple[np.ndarray, np.ndarray]:
@@ -132,7 +124,7 @@ def main() -> None:
 
     labels_image = nib.load(args.labels.resolve())
     native = np.asarray(labels_image.dataobj, dtype=np.uint32)
-    volume = np.flip(np.transpose(native, (1, 2, 0)), axis=(0, 1))
+    volume = display_grid(native)
     native_spacing = np.asarray(labels_image.header.get_zooms()[:3], dtype=np.float32)
     spacing = native_spacing[[1, 2, 0]]
     output = args.output.resolve()

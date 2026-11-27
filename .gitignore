@@ -1,4 +1,9 @@
 .DS_Store
+Diff/
+.agents/
+.env
+.env.*
+!.env.example
 .napari-appdata/
 .napari-cache/
 .napari-config/

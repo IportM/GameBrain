@@ -50,6 +50,7 @@ export function loadConnectivityPixels(source: string, signal: AbortSignal): Pro
         canvas.height = image.naturalHeight;
         const context = canvas.getContext("2d", { willReadFrequently: true });
         if (!context) throw new Error("Lecture du calque de connectivite indisponible");
+        if (source.endsWith("#flip-x")) context.setTransform(-1, 0, 0, 1, canvas.width, 0);
         context.drawImage(image, 0, 0);
         const decoded = {
           pixels: context.getImageData(0, 0, canvas.width, canvas.height).data,
@@ -81,10 +82,10 @@ export function loadConnectivityPixels(source: string, signal: AbortSignal): Pro
 
 export function connectivityAlphaTable(opacity: number, threshold: number, enhanceContrast = false) {
   const table = new Uint8ClampedArray(256);
-  for (let alpha = 0; alpha < table.length; alpha += 1) {
+  // Zero means no signal, even when the user chooses the minimum threshold.
+  for (let alpha = 1; alpha < table.length; alpha += 1) {
     const strength = alpha / 255;
     if (strength < threshold) continue;
-    if (enhanceContrast && alpha === 0) continue;
     const visible = Math.min(1, Math.max(0, (strength - threshold) / Math.max(0.001, 1 - threshold)));
     table[alpha] = Math.round(255 * opacity * (enhanceContrast
       ? 0.32 + 0.68 * Math.pow(visible, 0.45)

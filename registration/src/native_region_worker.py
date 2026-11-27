@@ -15,8 +15,11 @@ def export_mesh(
     spacing: np.ndarray,
     descendants: np.ndarray,
     output: Path,
+    hemisphere_mask: np.ndarray | None = None,
 ) -> None:
     mask = np.isin(volume, descendants)
+    if hemisphere_mask is not None:
+        mask &= hemisphere_mask
     if not np.any(mask):
         raise ValueError("Structure absente de l'image")
     coordinates = np.argwhere(mask)
@@ -24,6 +27,8 @@ def export_mesh(
     upper = np.minimum(coordinates.max(axis=0) + 3, np.asarray(mask.shape))
     slices = tuple(slice(int(start), int(stop)) for start, stop in zip(lower, upper))
     smooth = ndimage.gaussian_filter(np.asarray(mask[slices], dtype=np.float32), sigma=0.65)
+    if hemisphere_mask is not None:
+        smooth *= hemisphere_mask[slices]
     vertices, faces, _, _ = measure.marching_cubes(
         smooth,
         level=min(0.5, float(smooth.max()) * 0.75),
@@ -115,8 +120,11 @@ def main() -> None:
                     flush=True,
                 )
                 continue
-            region_id = int(value)
-            output = output_dir / f"{region_id}.glb"
+            region_text, _, hemisphere = value.partition(":")
+            region_id = int(region_text)
+            if hemisphere not in ("", "left", "right"):
+                raise ValueError("Unknown hemisphere")
+            output = output_dir / f"{region_id}{'-' + hemisphere if hemisphere else ''}.glb"
             if not output.exists():
                 region_descendants = descendants.get(region_id)
                 if not region_descendants:
@@ -126,14 +134,15 @@ def main() -> None:
                     spacing,
                     np.asarray(region_descendants, dtype=np.uint32),
                     output,
+                    np.load(output_dir.parent / "native-hemispheres.npy", mmap_mode="r", allow_pickle=False) == (1 if hemisphere == "left" else 2) if hemisphere else None,
                 )
-            result = {"regionId": region_id, "ok": True}
+            result = {"regionId": region_id, "hemisphere": hemisphere, "ok": True}
         except Exception as error:
             if value.startswith("{"):
                 request_id = str(json.loads(value).get("requestId", "unknown"))
                 result = {"requestId": request_id, "ok": False, "error": str(error)}
             else:
-                result = {"regionId": int(value), "ok": False, "error": str(error)}
+                result = {"regionId": int(value.split(":")[0]), "hemisphere": value.partition(":")[2], "ok": False, "error": str(error)}
         print(json.dumps(result, ensure_ascii=True), flush=True)
 
 

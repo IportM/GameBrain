@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute } from "three";
 import { compiledModule } from "./render-module.mjs";
 const { markRegionMeshReady, regionHoverDelay, prepareRegionGeometry } = await import(compiledModule(new URL("../src/regionMeshPerformance.ts", import.meta.url)));
@@ -39,4 +40,10 @@ test("a mesh without normals computes them only once", () => {
   assert.equal(calculations, 1);
   assert.equal(geometry.getAttribute("normal").count, 3);
   geometry.dispose();
+});
+
+test("the native region loader also prepares normals for POSITION-only exported GLBs", () => {
+  const source = readFileSync(new URL("../src/NativeSelectedRegion.tsx", import.meta.url), "utf8");
+  assert.match(source, /prepareRegionGeometry\(object\.geometry\)/);
+  assert.match(source, /material\.emissive\.set/);
 });

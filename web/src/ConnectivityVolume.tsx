@@ -141,7 +141,7 @@ export default function ConnectivityVolume({
             maximum = max(maximum, texture(volume, uv).r);
           }
         }
-        if (maximum < threshold) discard;
+        if (maximum <= 0.0 || maximum < threshold) discard;
         float visibleStrength = clamp((maximum - threshold) / max(0.001, 1.0 - threshold), 0.0, 1.0);
         vec3 color = mix(lowColor, highColor, pow(maximum, 1.7));
         float alpha = opacity * mix(0.18, 1.0, pow(visibleStrength, 0.7));

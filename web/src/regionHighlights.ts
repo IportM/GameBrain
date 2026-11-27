@@ -33,14 +33,19 @@ export function buildRegionHighlights(major: Mask | null, detailed: Mask | null,
       location?.index ?? 0, location?.sagittalCount ?? 1);
     identities[y * base.width + x] = detailedKeys.get(`${detailedId}:${side}`) ?? majorKeys.get(`${majorId}:${side}`) ?? 0;
   }
-  const pixels = new Uint8ClampedArray(base.width * base.height * 4);
-  for (let y = 0; y < base.height; y++) for (let x = 0; x < base.width; x++) {
-    const index = y * base.width + x;
+  return regionHighlightEdges(identities, base.width, base.height, palette);
+}
+
+export function regionHighlightEdges(identities: Int32Array, width: number, height: number, palette: readonly number[], thickness = 2) {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  const distances = Array.from({ length: thickness }, (_, i) => i + 1);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const index = y * width + x;
     const id = identities[index];
     if (!id) continue;
-    const boundary = [1, 2].some((distance) => x < distance || y < distance || x + distance >= base.width || y + distance >= base.height
+    const boundary = distances.some((distance) => x < distance || y < distance || x + distance >= width || y + distance >= height
       || identities[index - distance] !== id || identities[index + distance] !== id
-      || identities[index - distance * base.width] !== id || identities[index + distance * base.width] !== id);
+      || identities[index - distance * width] !== id || identities[index + distance * width] !== id);
     if (!boundary) continue;
     const color = palette[id - 1], offset = index * 4;
     pixels[offset] = (color >> 16) & 255;
@@ -48,5 +53,5 @@ export function buildRegionHighlights(major: Mask | null, detailed: Mask | null,
     pixels[offset + 2] = color & 255;
     pixels[offset + 3] = 235;
   }
-  return { pixels, width: base.width, height: base.height };
+  return { pixels, width, height };
 }

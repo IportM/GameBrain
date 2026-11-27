@@ -168,6 +168,7 @@ def main() -> None:
         help="Utilise le préréglage SyN rapide pour un premier contrôle.",
     )
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument("--fa", action="store_true", help="Experimental FA cross-contrast registration; no brain extraction.")
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
 
@@ -215,7 +216,12 @@ def main() -> None:
     ) as temporary:
         work = Path(temporary)
         brain_temporary = work / files["brain"].name
-        if args.brain_extracted:
+        if args.fa:
+            from native_fa_registration import prepare_fa_reference
+            prepare_fa_reference(input_path, brain_temporary)
+            moving_image = ants.image_read(str(brain_temporary))
+            print("[INFO] FA reference: no extraction; physical units use the native viewer convention.", flush=True)
+        elif args.brain_extracted:
             shutil.copy2(input_path, brain_temporary)
             moving_image = ants.image_read(str(brain_temporary))
             print("[OK] Extraction cérébrale ignorée")
@@ -245,15 +251,22 @@ def main() -> None:
         )
         print(f"[INFO] Recalage {transform_type}: souris -> Allen", flush=True)
         report_progress("Recalage Allen")
-        registration = ants.registration(
-            fixed=fixed_image,
-            moving=moving_image,
-            type_of_transform=transform_type,
-            outprefix=str(work / "input_to_allen_"),
-            random_seed=1,
-            singleprecision=True,
-            verbose=False,
-        )
+        if args.fa:
+            from native_fa_registration import register_fa
+            print("[INFO] Experimental FA: affine Mattes MI, then SyN Mattes MI. Validate anatomy before measurements.", flush=True)
+            registration, affine_atlas = register_fa(ants, fixed_image, moving_image, work / "fa_", args.quick)
+            ants.image_write(affine_atlas, str(output / "allen_affine_in_input_space.nii.gz"))
+            transform_type = "FA-Affine-SyN-Mattes-experimental-v1"
+        else:
+            registration = ants.registration(
+                fixed=fixed_image,
+                moving=moving_image,
+                type_of_transform=transform_type,
+                outprefix=str(work / "input_to_allen_"),
+                random_seed=1,
+                singleprecision=True,
+                verbose=False,
+            )
         print("[OK] Transformation SyN calculée", flush=True)
         report_progress("Application des transformations")
         warped_moving = registration["warpedmovout"]
@@ -307,6 +320,7 @@ def main() -> None:
         "template": portable_path(template_source, output),
         "labels": portable_path(labels_source, output),
         "transform_type": transform_type,
+        "experimental": args.fa,
         "threads": args.threads,
         "native_geometry": image_geometry(moving_image),
         "atlas_geometry": image_geometry(fixed_image),
@@ -316,14 +330,15 @@ def main() -> None:
     files["manifest"].write_text(
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-    run(
-        [
-            sys.executable,
-            str(Path(__file__).with_name("export_registration_web.py")),
-            "--result",
-            str(output),
-        ]
-    )
+    if not args.fa:
+        run(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("export_registration_web.py")),
+                "--result",
+                str(output),
+            ]
+        )
     run(
         [
             sys.executable,
@@ -334,6 +349,11 @@ def main() -> None:
             str(output / "native-web"),
         ]
     )
+    if args.fa:
+        from native_fa_registration import export_native_inspection
+        export_native_inspection(output, files["brain"])
+        from prepare_native_hemispheres import prepare as prepare_hemispheres
+        prepare_hemispheres(output)
     print(f"[OK] Recalage terminé: {output}")
 
 

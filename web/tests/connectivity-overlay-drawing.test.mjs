@@ -22,6 +22,15 @@ test("2D and 3D share opacity/threshold pixels and draw injection after projecti
     frames.length = 0;
     drawConnectivityOverlay(canvas, [injection], 0, .2, scratch);
     assert.equal(frames[0][3], 0); assert.equal(frames[0][7], 0);
+    const edge = { width: 2, height: 1, pixels: new Uint8ClampedArray([255, 70, 0, 0, 255, 70, 0, 1]) };
+    for (const contrast of [false, true]) {
+      for (const threshold of [0, 1 / 255]) {
+        frames.length = 0;
+        drawConnectivityOverlay(canvas, [edge], 1, threshold, scratch, contrast);
+        assert.equal(frames[0][3], 0, "empty pixels must not tint the anatomical image");
+        assert.ok(frames[0][7] > 0, "keep even the weakest retained positive signal");
+      }
+    }
   } finally { if (original === undefined) delete globalThis.ImageData; else globalThis.ImageData = original; }
 });
 

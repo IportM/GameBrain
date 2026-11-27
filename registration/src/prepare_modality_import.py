@@ -9,17 +9,8 @@ import numpy as np
 from PIL import Image
 
 
-PLANES = {
-    "coronal": {"axis": 0, "transpose": False},
-    "sagittal": {"axis": 2, "transpose": True},
-    "axial": {"axis": 1, "transpose": False},
-}
-
-
-def plane_slice(volume: np.ndarray, plane: str, index: int) -> np.ndarray:
-    image = np.take(volume, index, axis=int(PLANES[plane]["axis"]))
-    result = np.asarray(image).T if PLANES[plane]["transpose"] else np.asarray(image)
-    return np.fliplr(result) if plane == "sagittal" else result
+from native_slices import PLANES, display_grid, plane_slice
+from native_reference import matching_reindex, save_reindexed
 
 
 def export_slices(
@@ -29,8 +20,8 @@ def export_slices(
     high: float,
     output: Path,
 ) -> dict[str, int]:
-    display = np.flip(np.transpose(volume, (1, 2, 0)), axis=(0, 1))
-    display_mask = np.flip(np.transpose(mask, (1, 2, 0)), axis=(0, 1))
+    display = display_grid(volume)
+    display_mask = display_grid(mask)
     counts: dict[str, int] = {}
     total = sum(display.shape[int(p["axis"])] for p in PLANES.values())
     completed = 0
@@ -122,12 +113,18 @@ def main() -> None:
     same_grid = source.shape == reference.shape and np.allclose(
         source.affine, reference.affine, rtol=1e-5, atol=1e-4
     )
-    if not same_grid and not geometries_overlap(source, reference):
+    reindex = None if same_grid else matching_reindex(source, reference)
+    if not same_grid and reindex is None and not geometries_overlap(source, reference):
         raise ValueError("La modalité ne chevauche pas l'espace physique de la RARE")
 
     args.output.mkdir(parents=True, exist_ok=True)
+    prepared_path = args.output / "prepared.nii.gz"
     if same_grid:
         prepared = source
+        geometry_status = "compatible"
+    elif reindex is not None:
+        save_reindexed(source, reindex, prepared_path)
+        prepared = nib.load(prepared_path)
         geometry_status = "compatible"
     else:
         prepared = resample_from_to(
@@ -140,15 +137,15 @@ def main() -> None:
     if args.session_dir:
         geometry_status = "registered"
 
-    prepared_path = args.output / "prepared.nii.gz"
-    nib.save(prepared, prepared_path)
+    if reindex is None:
+        nib.save(prepared, prepared_path)
     data = np.asarray(prepared.dataobj, dtype=np.float32)
-    prepared_mask = resample_from_to(
-        mask_image,
-        (reference.shape, reference.affine),
-        order=0,
-    )
-    mask = np.asarray(prepared_mask.dataobj) > 0.5
+    mask_reindex = matching_reindex(mask_image, reference)
+    if mask_reindex is not None:
+        mask = nib.orientations.apply_orientation(np.asarray(mask_image.dataobj) > 0.5, mask_reindex)
+    else:
+        prepared_mask = resample_from_to(mask_image, (reference.shape, reference.affine), order=0)
+        mask = np.asarray(prepared_mask.dataobj) > 0.5
     if not np.any(mask):
         raise ValueError("Le masque cérébral ne chevauche pas la modalité")
     finite = data[np.isfinite(data)]
@@ -164,8 +161,8 @@ def main() -> None:
     high = float(np.percentile(measured, 99))
     slice_counts = export_slices(data, mask, low, high, args.output)
     report_progress("Finalisation")
-    display_volume = np.flip(np.transpose(data, (1, 2, 0)), axis=(0, 1))
-    display_mask = np.flip(np.transpose(mask, (1, 2, 0)), axis=(0, 1))
+    display_volume = display_grid(data)
+    display_mask = display_grid(mask)
     np.asarray(display_volume, dtype="<f4").tofile(args.output / "volume.float32")
     np.asarray(display_mask, dtype=np.uint8).tofile(args.output / "brain-mask.uint8")
     manifest = {

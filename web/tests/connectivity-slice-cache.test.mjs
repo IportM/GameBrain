@@ -17,7 +17,7 @@ afterEach(() => {
   }
 });
 
-function browser({ width = 1, height = 1, fail = false } = {}) {
+function browser({ width = 1, height = 1, fail = false, transforms = [] } = {}) {
   let decodes = 0;
   const images = [];
   globalThis.Image = class {
@@ -36,6 +36,7 @@ function browser({ width = 1, height = 1, fail = false } = {}) {
     createElement: () => ({
       width: 0, height: 0,
       getContext: () => ({
+        setTransform: (...matrix) => transforms.push(matrix),
         drawImage() {},
         getImageData: () => ({ data: new Uint8ClampedArray(width * height * 4).fill(75) }),
       }),
@@ -45,6 +46,18 @@ function browser({ width = 1, height = 1, fail = false } = {}) {
 }
 
 const load = (source) => loadConnectivityPixels(source, new AbortController().signal);
+
+test("legacy sagittal correction is applied once at decode and is kept separate in cache", async () => {
+  const transforms = [];
+  const fake = browser({ width: 9, height: 7, transforms });
+  const source = "/api/connectivity/native-viewer/overlays/projection/sagittal/sagittal-002.png";
+  const anatomical = await load(source);
+  const legacy = await load(source + "#flip-x");
+  assert.notEqual(anatomical, legacy);
+  assert.equal(await load(source + "#flip-x"), legacy);
+  assert.deepEqual(transforms, [[-1, 0, 0, 1, 9, 0]]);
+  assert.equal(fake.count(), 2);
+});
 
 test("returning to a recent slice reuses decoded pixels", async () => {
   const fake = browser();
@@ -113,14 +126,14 @@ test("experiments and native revisions have independent cache entries", async ()
   assert.equal(fake.count(), 3);
 });
 
-test("alpha lookup is identical to the previous pixel formula", () => {
+test("absent signal stays transparent and nonzero signal keeps the established opacity curve", () => {
   for (const opacity of [0, 0.35, 0.85, 1]) {
     for (const threshold of [0, 0.05, 0.2, 0.75, 1]) {
       const table = connectivityAlphaTable(opacity, threshold);
       for (let alpha = 0; alpha < 256; alpha += 1) {
         const strength = alpha / 255;
         const visible = Math.min(1, Math.max(0, (strength - threshold) / Math.max(0.001, 1 - threshold)));
-        const expected = strength < threshold ? 0
+        const expected = alpha === 0 || strength < threshold ? 0
           : Math.round(255 * opacity * (0.18 + 0.82 * Math.pow(visible, 0.7)));
         assert.equal(table[alpha], expected);
       }

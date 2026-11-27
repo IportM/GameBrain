@@ -12,6 +12,11 @@ import {
 } from "react";
 
 import InteractiveSlice, { type ConnectivityInspection } from "./InteractiveSlice";
+import AddNativeDataDialog from "./AddNativeDataDialog";
+import NativeDataNavigation from "./NativeDataNavigation";
+import { ViewerDisplayControls, ViewerSidebarHeader } from "./ViewerControls";
+import { suggestedImageType, type ImageImportType } from "./imageImportType";
+import { nativeSliceCounts, resolveNativeSlicePositions, type NativeSlicePositions } from "./nativeSlicePositions";
 import SliceComparison from "./SliceComparison";
 import ModalityAlignment, { SessionImport, modalityAlignmentConfirmed, type ModalitySession } from "./ModalityAlignment";
 import RegionTooltip from "./RegionTooltip";
@@ -44,7 +49,9 @@ import {
   REGION_BY_ID,
   REGIONS,
   SLICE_PLANES,
+  retainedSideLabel,
   SLICE_PLANE_ORDER,
+  nearestAllenSliceIndex,
   resolutionMm,
   sliceCount,
   sliceMaskUrl,
@@ -74,7 +81,8 @@ import {
   type ModalityPalette,
   type ModalitySlice,
 } from "./modalityVolume";
-import RegionTree from "./RegionTree";
+import RegionSidebar from "./RegionSidebar";
+import type { CameraViewStore } from "./ViewerOrbitControls";
 import Workspace from "./Workspace";
 import { ImageWorkflow, WorkflowStatus, type ImageTask } from "./ImageWorkflow";
 import { useDialogFocus } from "./useDialogFocus";
@@ -82,15 +90,17 @@ import { regionHoverDelay } from "./regionMeshPerformance";
 import { regionSelectionKey, shouldReleaseRegionSelection, updateRegionSelection, type Hemisphere, type SelectedRegion } from "./regionSelection";
 import { uploadFile } from "./uploadFile";
 import type { TaskProgress } from "./taskProgress";
-import { ChevronLeft, ChevronRight, Focus, LockKeyhole, MousePointer2, RotateCcw, Square, X } from "lucide-react";
+import { RotateCcw, Square, X } from "lucide-react";
 import {
   detailedAnnotationMaskUrl,
   detailedAnnotationOutlineUrl,
+  majorRegionIdFor,
   type DetailedAnnotationManifest,
   type DetailedAnnotationStructure,
 } from "./detailedAnnotations";
 
 const AtlasScene = lazy(() => import("./AtlasScene"));
+const NativeViewer = lazy(() => import("./NativeViewer"));
 const MAJOR_REGION_IDS = new Set(REGIONS.map((region) => region.id));
 const SUBJECT_VOLUME_CENTER_MM: [number, number, number] = [0, 0, 0];
 const DEFAULT_SUBJECT_VOLUME_SPACING_MM: [number, number, number] = [0.1, 0.1, 0.1];
@@ -103,8 +113,9 @@ type RegionStatistics = {
   region_voxels: number;
   valid_voxels: number;
   excluded_voxels: number;
-  voxel_volume_mm3: number;
-  sampled_volume_mm3: number;
+  voxel_volume_mm3: number | null;
+  sampled_volume_mm3: number | null;
+  zero_policy: "included" | "excluded";
   statistics: null | {
     mean: number;
     std: number;
@@ -115,10 +126,6 @@ type RegionStatistics = {
     p95: number;
   };
 };
-
-function majorRegionIdFor(structure: DetailedAnnotationStructure) {
-  return [...structure.path].reverse().find((id) => MAJOR_REGION_IDS.has(id)) ?? null;
-}
 
 function formatMeasurement(value: number) {
   return value.toLocaleString("en-GB", { maximumSignificantDigits: 6 });
@@ -140,6 +147,7 @@ export default function App() {
   const [isolatedRegionId, setIsolatedRegionId] = useState<number | null>(null);
   const [activePlane, setActivePlane] = useState<SlicePlane>("coronal");
   const [sliceResolution, setSliceResolution] = useState<SliceResolution>(25);
+  const [nativeSlicePositions, setNativeSlicePositions] = useState<NativeSlicePositions | null>(null);
   const [sliceIndexesBySource, setSliceIndexesBySource] = useState<
     Record<ViewerSource, Record<SlicePlane, number>>
   >(() => {
@@ -159,6 +167,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sceneResetKey, setSceneResetKey] = useState(0);
   const [cameraResetRevision, setCameraResetRevision] = useState(0);
+  const cameraViews = useRef<CameraViewStore>({});
   const [sceneReady, setSceneReady] = useState(false);
   const [registrationOpen, setRegistrationOpen] = useState(false);
   const [allenRegistrationOpen, setAllenRegistrationOpen] = useState(false);
@@ -196,6 +205,14 @@ export default function App() {
     useState<ConnectivityInspection | null>(null);
   const [registrationPending, setRegistrationPending] = useState(false);
   const [registrationFile, setRegistrationFile] = useState<File | null>(null);
+  const [importMode, setImportMode] = useState<ImageImportType>("");
+  const [nativeRgbRevision, setNativeRgbRevision] = useState(0);
+  const [nativeHemispheresReady, setNativeHemispheresReady] = useState(false);
+  const [nativeTractRevision, setNativeTractRevision] = useState(0);
+  const [nativeDataKind, setNativeDataKind] = useState<"rgb" | "tractogram" | "fa">("rgb");
+  const [nativeDataError, setNativeDataError] = useState("");
+  const [addDataOpen, setAddDataOpen] = useState(false);
+  const [nativeDataFile, setNativeDataFile] = useState<File | null>(null);
   const [modalityFile, setModalityFile] = useState<File | null>(null);
   const [modalityName, setModalityName] = useState("");
   const [modalitySession, setModalitySession] = useState<ModalitySession>("");
@@ -228,6 +245,8 @@ export default function App() {
   const [modalityPalette, setModalityPalette] = useState<ModalityPalette>("gray");
   const [modalityInverted, setModalityInverted] = useState(false);
   const [regionStatisticsPending, setRegionStatisticsPending] = useState(false);
+  const [includeZeroVoxels, setIncludeZeroVoxels] = useState(false);
+  const measurementQuery = includeZeroVoxels ? "?includeZeros=1" : "";
   const [regionStatistics, setRegionStatistics] = useState<RegionStatistics | null>(null);
   const [regionStatisticsError, setRegionStatisticsError] = useState<string | null>(null);
   const [regionExportOpen, setRegionExportOpen] = useState(false);
@@ -356,7 +375,7 @@ export default function App() {
   const detailRegion = (selectedDetailedRegionId === null ? null : detailedStructureById.get(selectedDetailedRegionId))
     ?? (selectedRegionId === null ? null : REGION_BY_ID.get(selectedRegionId))
     ?? activeDetailedRegion ?? activeRegion ?? (
-    lastInspectedRegionId === null ? null : REGION_BY_ID.get(lastInspectedRegionId) ?? null
+    lastInspectedRegionId === null ? null : detailedStructureById.get(lastInspectedRegionId) ?? REGION_BY_ID.get(lastInspectedRegionId) ?? null
   );
   const selectedRegion =
     selectedRegionId === null ? null : REGION_BY_ID.get(selectedRegionId) ?? null;
@@ -464,6 +483,8 @@ export default function App() {
   const subjectAnnotationsAvailable =
     allenRegistrationState.status === "completed" &&
     Boolean(allenRegistrationState.hasNativeAssets);
+  const hemisphereSelectionAvailable = viewerSource === "allen" || Boolean(importedManifest?.native && nativeHemispheresReady && subjectAnnotationsAvailable);
+  useEffect(() => { setNativeHemispheresReady(false); }, [registrationState.finishedAt, allenRegistrationState.finishedAt]);
   const scenePersistentDetailedRegions = useMemo(
     () => displayedDetailedRegions.filter((structure) => (
       viewerSource === "allen"
@@ -500,6 +521,7 @@ export default function App() {
       setNativeSceneDetailedRegionId(null);
       return;
     }
+    if (importedManifest?.native) return;
     const targetId = hoveredDetailedRegionId ?? (sceneHoveredRegionId === null ? selectedDetailedRegionId : null);
     if (targetId === null || hoveredDetailedRegionId === null) {
       setNativeSceneDetailedRegionId(targetId);
@@ -514,22 +536,35 @@ export default function App() {
       setNativeSceneDetailedRegionId(targetId);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [allenRegistrationState.finishedAt, hoveredDetailedRegionId, selectedDetailedRegionId, sceneHoveredRegionId, viewerSource]);
+  }, [allenRegistrationState.finishedAt, hoveredDetailedRegionId, selectedDetailedRegionId, sceneHoveredRegionId, viewerSource, importedManifest?.native]);
   const sliceAnnotationsEnabled =
     viewerSource === "allen" || (viewerSource === "subject" && subjectAnnotationsAvailable);
-  const sliceIndexes = sliceIndexesBySource[viewerSource];
+  const nativeShape = importedManifest?.native?.shape;
+  const nativeImageKey = `${registrationState.finishedAt ?? ""}:${nativeShape?.join("x") ?? ""}`;
+  const nativeIndexes = useMemo(() => nativeShape
+    ? resolveNativeSlicePositions(nativeSlicePositions, nativeShape, nativeImageKey) : null,
+  [nativeSlicePositions, nativeShape, nativeImageKey]);
+  const sliceIndexes = viewerSource === "subject" && nativeIndexes ? nativeIndexes : sliceIndexesBySource[viewerSource];
   const setSliceIndexes = useCallback((
     next:
       | Record<SlicePlane, number>
       | ((current: Record<SlicePlane, number>) => Record<SlicePlane, number>),
   ) => {
+    if (viewerSource === "subject" && nativeShape) {
+      setNativeSlicePositions((current) => {
+        const indexes = resolveNativeSlicePositions(current, nativeShape, nativeImageKey);
+        const updated = typeof next === "function" ? next(indexes) : next;
+        return { imageKey: nativeImageKey, indexes: resolveNativeSlicePositions({ imageKey: nativeImageKey, indexes: updated }, nativeShape, nativeImageKey) };
+      });
+      return;
+    }
     setSliceIndexesBySource((current) => ({
       ...current,
       [viewerSource]: typeof next === "function" ? next(current[viewerSource]) : next,
     }));
-  }, [viewerSource]);
+  }, [viewerSource, nativeShape, nativeImageKey]);
   const activeSliceCount = viewerSource === "subject" && importedManifest
-    ? importedManifest.slice_counts[activePlane]
+    ? (nativeShape ? nativeSliceCounts(nativeShape) : importedManifest.slice_counts)[activePlane]
     : sliceCount(activePlane, sliceResolution);
   const sliceIndex = sliceIndexes[activePlane];
   const activeSliceSpacingMm = viewerSource === "subject" && importedManifest
@@ -543,7 +578,6 @@ export default function App() {
   const inspectedConnectivityRegion = activeConnectivityInspection?.regionId
     ? REGION_BY_ID.get(activeConnectivityInspection.regionId) ?? null
     : null;
-  const visibleRegionCount = REGIONS.filter((region) => visibility[region.id]).length;
   useEffect(() => {
     let cancelled = false;
     fetch("/atlas/detailed-annotations.json")
@@ -568,19 +602,19 @@ export default function App() {
     }
   }, [activePlane, sliceIndex, sliceResolution, subjectAnnotationsAvailable, viewerSource]);
   useEffect(() => {
-    if (viewerSource === "subject") {
+    if (viewerSource === "subject" && !hemisphereSelectionAvailable) {
       setSelectedRegions((current) => current.some((entry) => entry.hemisphere && entry.hemisphere !== "both")
         ? current.filter((entry) => !entry.hemisphere || entry.hemisphere === "both") : current);
     }
-  }, [viewerSource]);
+  }, [viewerSource, hemisphereSelectionAvailable]);
   useEffect(() => {
-    if (viewerSource !== "subject" || !isolationSnapshot?.isolatedRegions.some((entry) => entry.hemisphere && entry.hemisphere !== "both")) return;
+    if (viewerSource !== "subject" || hemisphereSelectionAvailable || !isolationSnapshot?.isolatedRegions.some((entry) => entry.hemisphere && entry.hemisphere !== "both")) return;
     setWholeBrainVisible(isolationSnapshot.wholeBrainVisible);
     setVisibility(isolationSnapshot.visibility);
     setDisplayedDetailedRegionIds(isolationSnapshot.displayedDetailedRegionIds);
     setRegionVisibilityMode(isolationSnapshot.regionVisibilityMode);
     setIsolationSnapshot(null);
-  }, [viewerSource, isolationSnapshot]);
+  }, [viewerSource, isolationSnapshot, hemisphereSelectionAvailable]);
 
   useEffect(() => {
     const closeImageMenu = (event: PointerEvent) => {
@@ -617,8 +651,8 @@ export default function App() {
       setLastInspectedRegionId(regionId);
     }
     if (regionId !== null) setHoveredHemisphere(hemisphere);
-    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: false, hemisphere: viewerSource === "allen" && !bilateralSelection ? hemisphere : "both" }, additive));
-  }, [bilateralSelection, hoveredHemisphere, viewerSource]);
+    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: false, hemisphere: hemisphereSelectionAvailable && !bilateralSelection ? hemisphere : "both" }, additive));
+  }, [bilateralSelection, hoveredHemisphere, hemisphereSelectionAvailable]);
 
   const hoverRegionFromViewer = useCallback((regionId: number | null, hemisphere?: Hemisphere) => {
     if (regionId !== null) {
@@ -629,7 +663,10 @@ export default function App() {
   }, []);
 
   const hoverDetailedRegion = useCallback((regionId: number | null, hemisphere?: Hemisphere) => {
-    if (regionId !== null && hemisphere) setHoveredHemisphere(hemisphere);
+    if (regionId !== null) {
+      if (hemisphere) setHoveredHemisphere(hemisphere);
+      setLastInspectedRegionId(regionId);
+    }
     setHoveredDetailedRegionId(regionId);
   }, []);
 
@@ -637,7 +674,7 @@ export default function App() {
     const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
     const majorRegionId = structure ? majorRegionIdFor(structure) : null;
     if (regionId !== null) setHoveredHemisphere(hemisphere);
-    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: true, hemisphere: viewerSource === "allen" && !bilateralSelection ? hemisphere : "both" }, additive));
+    setSelectedRegions((current) => updateRegionSelection(current, regionId === null ? null : { id: regionId, detailed: true, hemisphere: hemisphereSelectionAvailable && !bilateralSelection ? hemisphere : "both" }, additive));
     setHoveredRegionId(null);
     setHoveredDetailedRegionId(null);
     setMenuHoveredRegionId(null);
@@ -646,13 +683,24 @@ export default function App() {
       setVisibility((visibilityState) => ({ ...visibilityState, [majorRegionId]: true }));
       setLastInspectedRegionId(majorRegionId);
     }
-  }, [detailedStructureById, bilateralSelection, hoveredHemisphere, viewerSource]);
+  }, [detailedStructureById, bilateralSelection, hoveredHemisphere, hemisphereSelectionAvailable]);
 
   const hoverMajorRegionFromNativeScene = useCallback((regionId: number | null) => {
     const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
     setHoveredDetailedRegionId(null);
     hoverRegionFromViewer(structure ? majorRegionIdFor(structure) : null);
   }, [detailedStructureById, hoverRegionFromViewer]);
+
+  const hoverNativeRegion = useCallback((id: number | null, detailed: boolean, hemisphere: Hemisphere = "both") => {
+    setMenuHoveredRegionId(null);
+    if (detailed) { setHoveredRegionId(null); hoverDetailedRegion(id, hemisphere); }
+    else { setHoveredDetailedRegionId(null); hoverRegionFromViewer(id, hemisphere); }
+  }, [hoverDetailedRegion, hoverRegionFromViewer]);
+
+  const selectNativeRegion = useCallback((id: number | null, detailed: boolean, additive = false, hemisphere: Hemisphere = "both") => {
+    if (detailed) selectDetailedRegion(id, additive, hemisphere);
+    else selectRegion(id, additive, hemisphere);
+  }, [selectDetailedRegion, selectRegion]);
 
   const selectMajorRegionFromNativeScene = useCallback((regionId: number | null, additive = false, hemisphere?: Hemisphere) => {
     const structure = regionId === null ? null : detailedStructureById.get(regionId) ?? null;
@@ -670,6 +718,7 @@ export default function App() {
       return;
     }
     setHoveredHemisphere(hemisphere);
+    setLastInspectedRegionId(structure.id);
     setHoveredDetailedRegionId(structure.id);
     setMenuHoveredRegionId(majorRegionIdFor(structure));
   }, []);
@@ -685,8 +734,8 @@ export default function App() {
         current.plane === inspection.plane &&
         current.index === inspection.index &&
         current.regionId === inspection.regionId &&
-        Math.round(current.projection * 100) === Math.round(inspection.projection * 100) &&
-        Math.round(current.injection * 100) === Math.round(inspection.injection * 100);
+        current.strengths.projection === inspection.strengths.projection &&
+        current.strengths.injection === inspection.strengths.injection;
       return unchanged ? current : inspection;
     });
   }, [connectivityPinnedInspection]);
@@ -725,7 +774,7 @@ export default function App() {
   useEffect(() => {
     setConnectivityHoverInspection(null);
     setConnectivityPinnedInspection(null);
-  }, [activePlane, sliceIndex, viewerSource]);
+  }, [activePlane, sliceIndex, sliceResolution, viewerSource, connectivityState.experimentId, connectivityState.finishedAt, projectionVisible, injectionVisible]);
 
   const restoreWholeBrainDisplay = useCallback(() => {
     setWholeBrainVisible(true);
@@ -811,6 +860,8 @@ export default function App() {
   };
 
   const resetWorkspaceDisplay = () => {
+    setNativeSlicePositions(null);
+    setIncludeZeroVoxels(false);
     setShowBrainOnly(false);
     const centeredAllenIndexes = Object.fromEntries(
       SLICE_PLANE_ORDER.map((plane) => [plane, Math.floor(sliceCount(plane, 25) / 2)]),
@@ -845,6 +896,7 @@ export default function App() {
     setShowAllenRegionColors(true);
     setRegionSearch("");
     setSidebarCollapsed(false);
+    setAddDataOpen(false);
     setRegistrationOpen(false);
     setAllenRegistrationOpen(false);
     setConnectivityOpen(false);
@@ -881,7 +933,8 @@ export default function App() {
   const imageWorkBusy = registrationPending || registrationState.status === "uploading"
     || registrationState.status === "running" || allenRegistrationState.status === "running"
     || modalityState.status === "uploading" || connectivityState.nativeStatus === "running";
-  const imageWorkflow = (active: ImageTask) => <ImageWorkflow
+  const imageWorkflow = (active: ImageTask) => registrationState.hasViewerAssets
+    && !registrationFile && registrationState.viewerManifest?.import_mode !== "native" ? <ImageWorkflow
     stoppedTasks={{ image: registrationState.message === "Stopped by user", atlas: allenRegistrationState.message === "Stopped by user",
       modalities: modalityState.message === "Stopped by user", connectivity: connectivityState.nativeMessage === "Stopped by user" }}
     active={active} hasImage={registrationState.hasViewerAssets} hasRegions={subjectAnnotationsAvailable}
@@ -890,9 +943,10 @@ export default function App() {
     importStatus={registrationState.status} atlasStatus={allenRegistrationState.status}
     modalityStatus={modalityState.status} nativeStatus={connectivityState.nativeStatus}
     busy={imageWorkBusy || registrationFile !== null} onNavigate={openImageTask}
-  />;
+  /> : null;
 
   const closeTaskDialogs = useCallback(() => {
+    setAddDataOpen(false);
     setRegistrationOpen(false);
     setAllenRegistrationOpen(false);
     setModalitiesOpen(false);
@@ -941,7 +995,7 @@ export default function App() {
     finally { setStoppingTasks(false); }
   };
   useDialogFocus(registrationOpen ? "registration-title" : allenRegistrationOpen ? "allen-registration-title"
-    : modalitiesOpen ? "modalities-title" : connectivityOpen ? "connectivity-title"
+    : addDataOpen ? "add-data-title" : modalitiesOpen ? "modalities-title" : connectivityOpen ? "connectivity-title"
       : regionExportOpen ? "region-export-title" : null, closeTaskDialogs);
 
   const changeSliceResolution = useCallback((nextResolution: SliceResolution) => {
@@ -955,14 +1009,9 @@ export default function App() {
     sliceWheelDelta.current = 0;
     setSliceIndexes((current) =>
       Object.fromEntries(
-        SLICE_PLANE_ORDER.map((plane) => {
-          const positionMm = current[plane] * resolutionMm(sliceResolution);
-          const nextIndex = Math.min(
-            sliceCount(plane, nextResolution) - 1,
-            Math.max(0, Math.round(positionMm / resolutionMm(nextResolution))),
-          );
-          return [plane, nextIndex];
-        }),
+        SLICE_PLANE_ORDER.map((plane) => [plane, nearestAllenSliceIndex(
+          current[plane] * sliceResolution, nextResolution, sliceCount(plane, nextResolution),
+        )]),
       ) as Record<SlicePlane, number>,
     );
     setSliceResolution(nextResolution);
@@ -1022,6 +1071,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    // Native scalar slices are rendered from the volume, not the RARE image routes.
+    if (viewerSource === "subject" && importedManifest?.native) return;
     const currentPosition = {
       index: sliceIndex,
       plane: activePlane,
@@ -1112,7 +1163,7 @@ export default function App() {
               connectivityState.finishedAt,
               connectivityState.experimentId,
               connectivityState.nativeFinishedAt,
-              connectivityState.nativeViewerManifest?.overlay_format,
+              connectivityState.nativeViewerManifest,
             ));
           }
           if (injectionVisible) {
@@ -1123,7 +1174,7 @@ export default function App() {
               connectivityState.finishedAt,
               connectivityState.experimentId,
               connectivityState.nativeFinishedAt,
-              connectivityState.nativeViewerManifest?.overlay_format,
+              connectivityState.nativeViewerManifest,
             ));
           }
         }
@@ -1139,6 +1190,7 @@ export default function App() {
     allenRegistrationState.finishedAt,
     connectivityState.finishedAt,
     connectivityState.nativeFinishedAt,
+    connectivityState.nativeViewerManifest,
     connectivityState.hasNativeViewerAssets,
     connectivityState.viewerManifest,
     connectivityVisible,
@@ -1146,6 +1198,7 @@ export default function App() {
     injectionVisible,
     projectionVisible,
     registrationState.finishedAt,
+    importedManifest?.native,
     showImportedAnnotations,
     showBrainOnly,
     showImportedMask,
@@ -1254,13 +1307,13 @@ export default function App() {
     setRegionStatistics(null);
     setRegionStatisticsError(null);
     void fetch(
-      `/api/modalities/${encodeURIComponent(activeModality.id)}/statistics/${measuredRegionId}`,
+      `/api/modalities/${encodeURIComponent(activeModality.id)}/statistics/${measuredRegionId}${measurementQuery}`,
       { signal: controller.signal },
     )
       .then(async (response) => {
         const payload = await response.json() as RegionStatistics & { message?: string };
         if (!response.ok) throw new Error(payload.message ?? "Calcul impossible");
-        setRegionStatistics(payload);
+        if (!controller.signal.aborted) setRegionStatistics(payload);
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError") return;
@@ -1272,7 +1325,7 @@ export default function App() {
         if (!controller.signal.aborted) setRegionStatisticsPending(false);
       });
     return () => controller.abort();
-  }, [activeModality, measuredRegionId, viewerSource]);
+  }, [activeModality, measuredRegionId, viewerSource, measurementQuery]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1307,22 +1360,40 @@ export default function App() {
     };
   }, []);
 
+  const clearSubjectAnalysis = useCallback(() => {
+    setAllenRegistrationState(INITIAL_ALLEN_REGISTRATION_STATE);
+    setConnectivityState((current) => ({
+      ...current,
+      nativeStatus: "idle",
+      nativeMessage: INITIAL_CONNECTIVITY_STATE.nativeMessage,
+      nativeFinishedAt: null,
+      nativeProgress: null,
+      nativeLogTail: [],
+      hasNativeViewerAssets: false,
+      nativeViewerManifest: null,
+    }));
+  }, []);
+
   useEffect(() => {
     const revision = registrationState.finishedAt;
     if (registrationState.status === "failed") {
       showCompletedImport.current = false;
       return;
     }
-    if (!registrationState.hasViewerAssets || !revision || activatedSubjectRevision.current === revision) {
+    if (registrationState.status !== "completed" || !registrationState.hasViewerAssets || !registrationState.viewerManifest || !revision || activatedSubjectRevision.current === revision) {
       return;
     }
     activatedSubjectRevision.current = revision;
+    setAddDataOpen(false);
+    setNativeDataFile(null);
+    setNativeDataError("");
+    setNativeRgbRevision(0);
+    setNativeTractRevision(0);
+    setNativeDataKind("rgb");
+    setImportMode(registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
     setShowBrainOnly(false);
     setRegistrationFile(null);
-    if (!registrationState.viewerManifest) {
-      return;
-    }
-    setSliceIndexesBySource((current) => ({
+    if (!registrationState.viewerManifest.native) setSliceIndexesBySource((current) => ({
       ...current,
       subject: Object.fromEntries(
         SLICE_PLANE_ORDER.map((plane) => [
@@ -1335,14 +1406,16 @@ export default function App() {
     setSlice3DMode("none");
     if (showCompletedImport.current) {
       showCompletedImport.current = false;
+      clearSubjectAnalysis();
+      setConnectivityVisible(false);
       setViewerSource("subject");
     }
-  }, [registrationState.status, registrationState.finishedAt, registrationState.hasViewerAssets, registrationState.viewerManifest]);
+  }, [registrationState.status, registrationState.finishedAt, registrationState.hasViewerAssets, registrationState.viewerManifest, clearSubjectAnalysis]);
 
   useEffect(() => {
     if (
-      registrationState.status !== "uploading" &&
-      registrationState.status !== "running"
+      registrationPending ||
+      (registrationState.status !== "uploading" && registrationState.status !== "running")
     ) {
       return;
     }
@@ -1373,7 +1446,7 @@ export default function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [registrationState.status]);
+  }, [registrationState.status, registrationPending]);
 
   useEffect(() => {
     if (allenRegistrationState.status !== "running") {
@@ -1443,26 +1516,31 @@ export default function App() {
     };
   }, [connectivityState.nativeStatus, connectivityState.status]);
 
+  const addNativeData = async () => {
+    const generation = taskGeneration.current;
+    if (!nativeDataFile || imageWorkBusy) return;
+    setRegistrationPending(true);
+    setNativeDataError("");
+    try {
+      const response = await uploadTaskFile(nativeDataKind === "rgb" ? "/api/import/rgb" : nativeDataKind === "fa" ? "/api/import/fa" : "/api/import/tractograms", nativeDataFile,
+        { "X-File-Name": encodeURIComponent(nativeDataFile.name) }, setImageUploadProgress);
+      const payload = await response.json() as { message?: string; image?: RegistrationState };
+      if (!response.ok) throw new Error(payload.message ?? "Data import failed.");
+      if (generation !== taskGeneration.current) return;
+      if (nativeDataKind === "fa" && payload.image) setRegistrationState(payload.image);
+      else if (nativeDataKind === "rgb") setNativeRgbRevision((value) => value + 1);
+      else setNativeTractRevision((value) => value + 1);
+      setNativeDataFile(null);
+      setViewerSource("subject"); setAddDataOpen(false);
+    } catch (error) {
+      if (generation === taskGeneration.current) setNativeDataError(error instanceof Error ? error.message : "Data import failed.");
+    } finally { setRegistrationPending(false); }
+  };
+
   const startRegistration = async () => {
     const generation = taskGeneration.current;
-    if (!registrationFile) {
-      return;
-    }
+    if (!registrationFile || !importMode) return;
     setRegistrationPending(true);
-    setAllenRegistrationState(INITIAL_ALLEN_REGISTRATION_STATE);
-    setConnectivityState((current) => ({
-      ...current,
-      nativeStatus: "idle",
-      nativeMessage: "Projetez la carte dans l'image importée",
-      nativeLogTail: [],
-      hasNativeViewerAssets: false,
-      nativeViewerManifest: null,
-    }));
-    setConnectivityVisible(false);
-    setHoveredRegionId(null);
-    setMenuHoveredRegionId(null);
-    setSelectedRegions([]);
-    setIsolatedRegionId(null);
     setRegistrationState((current) => ({
       ...current,
       status: "uploading",
@@ -1472,7 +1550,7 @@ export default function App() {
     try {
       showCompletedImport.current = true;
       const response = await uploadTaskFile("/api/import/start", registrationFile,
-        { "X-File-Name": encodeURIComponent(registrationFile.name) }, setImageUploadProgress);
+        { "X-File-Name": encodeURIComponent(registrationFile.name), "X-Import-Mode": importMode }, setImageUploadProgress);
       const nextState = await readImportResponse(response);
       if (generation !== taskGeneration.current) return;
       setRegistrationState(nextState);
@@ -1505,6 +1583,10 @@ export default function App() {
       const nextState = await readAllenRegistrationResponse(response);
       if (generation !== taskGeneration.current) return;
       setAllenRegistrationState(nextState);
+      if (response.status === 409) {
+        window.alert(t(nextState.message));
+        return;
+      }
       if (!response.ok) {
         throw new Error(nextState.message);
       }
@@ -1581,14 +1663,10 @@ export default function App() {
     try {
       const response = await fetch(`/api/modalities/${encodeURIComponent(id)}`, { method: "DELETE" });
       const nextState = await readModalityResponse(response);
-      setModalityState(nextState);
       if (!response.ok) throw new Error(nextState.message);
+      setModalityState(nextState);
     } catch (error) {
-      setModalityState((current) => ({
-        ...current,
-        status: "failed",
-        message: error instanceof Error ? error.message : "La suppression a échoué",
-      }));
+      window.alert(t(error instanceof Error ? error.message : "La suppression a échoué"));
     }
   };
 
@@ -1613,7 +1691,7 @@ export default function App() {
     setRegionExportError(null);
     try {
       const response = await fetch(
-        `/api/modalities/${encodeURIComponent(activeModality.id)}/export-values`,
+        `/api/modalities/${encodeURIComponent(activeModality.id)}/export-values${measurementQuery}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1770,7 +1848,7 @@ export default function App() {
         throw new Error(nextState.message);
       }
       setRegistrationState(nextState);
-      setAllenRegistrationState(INITIAL_ALLEN_REGISTRATION_STATE);
+      clearSubjectAnalysis();
       setModalityState(INITIAL_MODALITY_STATE);
       setModalityFile(null);
       setModalityName("");
@@ -1789,11 +1867,7 @@ export default function App() {
       }));
       resetRegionDisplay();
     } catch (error) {
-      setRegistrationState((current) => ({
-        ...current,
-        status: "failed",
-        message: error instanceof Error ? error.message : "L'image n'a pas pu être supprimée",
-      }));
+      window.alert(t(error instanceof Error ? error.message : "L'image n'a pas pu être supprimée"));
     }
   };
 
@@ -1837,17 +1911,34 @@ export default function App() {
       return connectivityOverlayUrl(layer, activePlane, sliceIndex, sliceResolution, connectivityState.viewerManifest, connectivityState.finishedAt);
     }
     if (viewerSource === "subject" && connectivityState.hasNativeViewerAssets) {
-      return nativeConnectivityOverlayUrl(layer, activePlane, sliceIndex, connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt, connectivityState.nativeViewerManifest?.overlay_format);
+      return nativeConnectivityOverlayUrl(layer, activePlane, sliceIndex, connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt, connectivityState.nativeViewerManifest);
     }
     return undefined;
   };
   const connectivitySliceProjectionSrc = connectivitySliceSource("projection");
   const connectivitySliceInjectionSrc = connectivitySliceSource("injection");
+  const zeroPolicyControl = (
+    <label className="measurement-zero-policy" title="Include finite zero values, including any zero padding in the modality.">
+      <input type="checkbox" checked={includeZeroVoxels} disabled={regionExportPending}
+        onChange={(event) => setIncludeZeroVoxels(event.currentTarget.checked)} />
+      Include zero voxels
+    </label>
+  );
   const sliceAnnotationOutlineSrc = viewerSource === "allen" && showAllenRegionColors
     ? detailedAnnotationOutlineUrl(activePlane, sliceIndex, sliceResolution)
     : viewerSource === "subject" && subjectAnnotationsAvailable && showImportedAnnotations
       ? subjectAllenDetailedOutlineUrl(activePlane, sliceIndex, allenRegistrationState.finishedAt)
       : undefined;
+
+  const regionSidebar = <RegionSidebar available={sliceAnnotationsEnabled} structures={detailedAnnotations?.structures ?? []}
+    detailRegion={detailRegion} selections={selectedRegions} selectedId={selectedDetailedRegionId ?? selectedRegionId}
+    selectedIds={selectedIds} selectedSides={selectedSideLabels} hemisphereControls={hemisphereSelectionAvailable}
+    bilateral={bilateralSelection} onBilateral={setBilateralSelection} search={regionSearch} onSearch={setRegionSearch}
+    wholeBrainVisible={wholeBrainVisible} onWholeBrain={toggleWholeBrain} onReset={resetRegionDisplay}
+    onHover={hoverDetailedRegionFromTree} onSelect={selectDetailedRegionFromTree}
+    isolated={Boolean(isolationSnapshot)} onIsolate={isolateSelectedRegion}
+    onRemove={(entry) => setSelectedRegions((current) => current.filter((item) => regionSelectionKey(item) !== regionSelectionKey(entry)))}
+    regionById={detailedStructureById} />;
 
   return (
     <main className="app-shell" inert={stoppingTasks} aria-busy={stoppingTasks}>
@@ -1905,7 +1996,8 @@ export default function App() {
                 <div className="image-menu-heading">
                   <strong>{registrationState.fileName ?? t("Image importée")}</strong>
                   <span>
-                    {allenRegistrationState.status === "running"
+                    {registrationState.viewerManifest?.import_mode === "native" ? "Native space"
+                      : allenRegistrationState.status === "running"
                       ? t("Recalage Allen en cours")
                       : subjectAnnotationsAvailable
                         ? t("Régions Allen disponibles")
@@ -1925,6 +2017,8 @@ export default function App() {
                     ? t("Gérer le recalage Allen de l'image importée")
                     : t("Recaler l'image importée avec Allen")}
                   type="button"
+                  disabled={registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa}
+                  title={registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa ? "A scalar reference (FA) is required for Allen registration." : registrationState.viewerManifest?.import_mode === "native" ? "Experimental Allen registration to the native scalar image" : undefined}
                   onClick={(event) => {
                     event.currentTarget.closest("details")?.removeAttribute("open");
                     setAllenRegistrationOpen(true);
@@ -1933,13 +2027,14 @@ export default function App() {
                   {allenRegistrationState.status === "running" ? t("Suivre le recalage") : t("Recalage Allen")}
                 </button>
                 <button
-                  aria-label={t("Gérer les modalités complémentaires")}
+                  aria-label="Add data"
                   type="button"
                   onClick={(event) => {
                     event.currentTarget.closest("details")?.removeAttribute("open");
-                    setModalitiesOpen(true);
+                    if (registrationState.viewerManifest?.import_mode === "native") setAddDataOpen(true);
+                    else setModalitiesOpen(true);
                   }}
-                >{t("Modalités")}{modalityState.modalities.length > 0
+                >Add data{modalityState.modalities.length > 0
                     ? ` (${modalityState.modalities.length})`
                     : ""}
                 </button>
@@ -1947,11 +2042,7 @@ export default function App() {
                   aria-label={t("Supprimer l'image importée")}
                   className="is-danger"
                   type="button"
-                  disabled={
-                    registrationState.status === "uploading" ||
-                    registrationState.status === "running" ||
-                    allenRegistrationState.status === "running"
-                  }
+                  disabled={imageWorkBusy}
                   onClick={() => {
                     if (window.confirm(t("Supprimer l’image importée et toutes les données générées ?"))) {
                       void deleteImportedImage();
@@ -2012,13 +2103,15 @@ export default function App() {
               >{t("×")}</button>
             </header>
             <div className="registration-dialog-body">
+              {registrationState.viewerManifest?.import_mode === "native" && <NativeDataNavigation active="image"
+                disabled={imageWorkBusy} onImage={() => {}} onData={() => { setRegistrationOpen(false); setAddDataOpen(true); }} />}
               {imageWorkflow("image")}
               <div className="registration-dataset">
                 <div>
                   <strong>
                     {registrationFile?.name ?? registrationState.fileName ?? t("Aucune image sélectionnée")}
                   </strong>
-                  <span>{registrationFile ? t(`${(registrationFile.size / 1024 / 1024).toFixed(1)} Mo · NIfTI 3D`) : t("Image de référence · espace natif")}</span>
+                  <span>{registrationFile ? `${(registrationFile.size / 1024 / 1024).toFixed(1)} MB · NIfTI` : t("Image de référence · espace natif")}</span>
                 </div>
               </div>
 
@@ -2034,6 +2127,10 @@ export default function App() {
                   onChange={(event) => {
                     const file = event.currentTarget.files?.[0] ?? null;
                     setRegistrationFile(file);
+                    setNativeDataError("");
+                    const suggested = file ? suggestedImageType(file.name) : "";
+                    setImportMode(file ? suggested : registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb"
+                      : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
                     setRegistrationState((current) => ({
                       ...current,
                       status: file ? "idle" : current.status,
@@ -2044,9 +2141,22 @@ export default function App() {
                 <span>{registrationFile ? t("Changer d'image") : t("Choisir une image")}</span>
                 <small>{t(".nii ou .nii.gz")}</small>
               </label>
+              {(registrationFile || registrationState.hasViewerAssets) && <label className="import-image-type">
+                <span>Image type</span>
+                <select value={registrationFile ? importMode : registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen"}
+                  disabled={imageWorkBusy || !registrationFile}
+                  onChange={(event) => setImportMode(event.currentTarget.value as ImageImportType)}>
+                  <option value="">Choose image type</option>
+                  <option value="allen">Anatomical reference (RARE / T2)</option>
+                  <option value="native">Scalar image (FA / other)</option>
+                  <option value="rgb">RGB image</option>
+                </select>
+              </label>}
               {registrationFile && registrationState.hasViewerAssets && !imageWorkBusy && (
                 <button type="button" className="workflow-text-action" onClick={() => {
                   setRegistrationFile(null);
+                  setImportMode(registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
+                  setNativeDataError("");
                   setRegistrationState((current) => ({ ...current, status: "completed", message: "Image disponible" }));
                 }}>{t("Conserver l'image actuelle")}</button>
               )}
@@ -2056,7 +2166,7 @@ export default function App() {
                 status={registrationPending ? "running" : registrationState.status}
                 title={registrationState.status === "failed" ? t("Import interrompu")
                   : registrationState.status === "uploading" ? t("Transfert de l'image")
-                    : registrationPending || registrationState.status === "running" ? t("Préparation du cerveau et des coupes")
+                    : registrationPending || registrationState.status === "running" ? importMode === "native" || importMode === "rgb" ? "Preparing native image" : t("Préparation du cerveau et des coupes")
                       : registrationFile ? t("Image prête à importer")
                         : registrationState.hasViewerAssets ? t("Image disponible") : t("Choisir une image NIfTI")}
                 message={registrationState.message} logs={registrationFile && registrationState.status === "idle" ? [] : registrationState.logTail}
@@ -2081,14 +2191,15 @@ export default function App() {
                 type="button"
                 disabled={
                   (!registrationFile && !registrationState.hasViewerAssets) ||
-                  registrationPending ||
-                  registrationState.status === "uploading" ||
-                  registrationState.status === "running" ||
-                  allenRegistrationState.status === "running"
+                  (registrationFile !== null && !importMode) ||
+                  imageWorkBusy
                 }
                 onClick={() => {
                   if (registrationFile) void startRegistration();
-                  else openImageTask("atlas");
+                  else if (registrationState.viewerManifest?.import_mode === "native") {
+                    setViewerSource("subject");
+                    setRegistrationOpen(false);
+                  } else openImageTask("atlas");
                 }}
               >
                 {registrationState.status === "uploading"
@@ -2096,12 +2207,20 @@ export default function App() {
                   : registrationPending || registrationState.status === "running"
                   ? t("Préparation en cours")
                   : registrationFile ? registrationState.status === "failed" ? t("Réessayer l'import") : t("Importer l'image")
-                    : registrationState.hasViewerAssets ? t("Ouvrir le recalage") : t("Importer l'image")}
+                    : registrationState.hasViewerAssets ? registrationState.viewerManifest?.import_mode === "native" ? "Show image" : t("Ouvrir le recalage") : t("Importer l'image")}
               </button>
             </footer>
           </section>
         </div>
       )}
+      {addDataOpen && registrationState.hasViewerAssets && <AddNativeDataDialog
+        reference={registrationState.fileName ?? "Native reference"} file={nativeDataFile} busy={imageWorkBusy}
+        stopping={stoppingTasks} error={nativeDataError} progress={imageUploadProgress}
+        kind={nativeDataKind} onKind={(kind) => { setNativeDataKind(kind); setNativeDataError(""); }}
+        onImage={() => { setAddDataOpen(false); setRegistrationOpen(true); }}
+        onFile={(file) => { setNativeDataFile(file); setNativeDataError(""); }}
+        onAdd={() => void addNativeData()}
+        onClose={() => setAddDataOpen(false)} onStop={() => void stopAllTasks()} />}
       {allenRegistrationOpen && (
         <div className="registration-overlay" role="presentation">
           <section
@@ -2123,6 +2242,8 @@ export default function App() {
             </header>
             <div className="registration-dialog-body">
               {imageWorkflow("atlas")}
+              {registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa ? <p role="note">A scalar reference (FA) is required for Allen registration. RGB-derived intensity is display-only.</p>
+                : registrationState.viewerManifest?.import_mode === "native" && <p role="note">Experimental FA registration. Images, RGB and tractograms stay in native space. Inspect the affine and deformed atlas before using regions for analysis.</p>}
               <div className="registration-dataset">
                 <div>
                   <strong>{registrationState.fileName ?? t("Image importée")}</strong>
@@ -2145,7 +2266,7 @@ export default function App() {
               <button
                 className={subjectAnnotationsAvailable ? undefined : "is-primary"}
                 type="button"
-                disabled={imageWorkBusy || !registrationState.hasViewerAssets}
+                disabled={imageWorkBusy || !registrationState.hasViewerAssets || (registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa)}
                 onClick={() => {
                   if (!subjectAnnotationsAvailable || window.confirm(t("Relancer le recalage et recalculer les régions Allen de cette image ?"))) {
                     void startAllenRegistration();
@@ -2354,6 +2475,7 @@ export default function App() {
               </div>
               <div className="region-export-count">
                 <strong>{t(`${regionExportIds.size} ${regionExportIds.size === 1 ? "région sélectionnée" : "régions sélectionnées"}`)}</strong>
+                {zeroPolicyControl}
                 <span>{t("Modalité :")} {activeModality?.name ?? t("indisponible")}</span>
               </div>
               <div className="region-export-list" ref={regionExportListRef}>
@@ -2618,90 +2740,46 @@ export default function App() {
           </section>
         </div>
       )}
-      <Workspace resetRevision={sceneResetKey}>
+      {viewerSource === "subject" && registrationState.viewerManifest?.native
+        ? <Suspense fallback={<p role="status">Loading image…</p>}>
+          <NativeViewer key={`${registrationState.finishedAt}:${registrationState.viewerManifest.native.fa?.version ?? ""}`} manifest={registrationState.viewerManifest}
+            cameraViews={cameraViews} cameraResetRevision={cameraResetRevision} workspaceResetRevision={sceneResetKey}
+            onCenterCamera={() => setCameraResetRevision((current) => current + 1)}
+            annotationsVisible={showImportedAnnotations} onAnnotationsVisibleChange={setShowImportedAnnotations}
+            sidebarCollapsed={sidebarCollapsed} onSidebarCollapsedChange={setSidebarCollapsed}
+            envelopeOpacity={brainOpacity} onEnvelopeOpacityChange={setBrainOpacity}
+            slice3DMode={slice3DMode} onSlice3DModeChange={setSlice3DMode}
+            clipDirection={clipDirection} onClipDirectionChange={setClipDirection}
+            plane={activePlane} onPlaneChange={changeActivePlane} indexes={sliceIndexes}
+            onIndexChange={(value) => setSliceIndexes((current) => ({ ...current, [activePlane]: value }))}
+            regionSidebar={regionSidebar} selections={selectedRegions}
+            previewRegionId={hoveredDetailedRegionId ?? sceneHoveredRegionId}
+            onHoverRegion={hoverNativeRegion} onSelectRegion={selectNativeRegion}
+            onInspectRegion={setTooltipRegionId}
+            wholeBrainVisible={wholeBrainVisible} isolatedRegions={isolationSnapshot?.isolatedRegions ?? null}
+            persistentRegionIds={regionVisibilityMode ? [...REGIONS.filter((region) => visibility[region.id]).map((region) => region.id), ...scenePersistentDetailedRegions.map((region) => region.id)] : []}
+            structures={detailedAnnotations?.structures ?? []}
+            availableRegionIds={allenRegistrationState.nativeRegionIds}
+            onHemispheresReady={setNativeHemispheresReady} previewHemisphere={hoveredHemisphere} bilateralSelection={bilateralSelection}
+            registrationRevision={allenRegistrationState.hasNativeAssets ? allenRegistrationState.finishedAt ?? "" : ""}
+            revision={registrationState.finishedAt ?? ""} rgbRevision={nativeRgbRevision} tractRevision={nativeTractRevision} name={registrationState.fileName ?? "Native image"} />
+        </Suspense>
+        : <Workspace resetRevision={sceneResetKey}>
         <section
           className={`viewer${sidebarCollapsed ? " is-sidebar-collapsed" : ""}${activeRegion ? " is-hovering" : ""}`}
           aria-label={t("Vue 3D des regions anatomiques Allen")}
         >
           <aside className="viewer-sidebar" aria-label={t("Réglages de la vue 3D")}>
-            <header className="viewer-sidebar-header">
-              <span>{sidebarCollapsed ? "3D" : t("Vue 3D")}</span>
-              <div className="viewer-sidebar-actions">
-                {!sidebarCollapsed && <button type="button" className="sidebar-toggle"
-                  aria-label={t("Recentrer la vue 3D")} title={t("Recentrer la vue 3D")}
-                  onClick={() => setCameraResetRevision((current) => current + 1)}>
-                  <Focus size={16} aria-hidden="true" />
-                </button>}
-              <button
-                type="button"
-                className="sidebar-toggle"
-                aria-label={sidebarCollapsed ? t("Ouvrir le panneau 3D") : t("Réduire le panneau 3D")}
-                title={sidebarCollapsed ? t("Ouvrir le panneau") : t("Réduire le panneau")}
-                onClick={() => setSidebarCollapsed((current) => !current)}
-              >
-                {sidebarCollapsed ? <ChevronRight size={16} aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}
-              </button>
-              </div>
-            </header>
+            <ViewerSidebarHeader collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((value) => !value)}
+              onCenter={() => setCameraResetRevision((current) => current + 1)} />
             {!sidebarCollapsed && (
               <div className="viewer-sidebar-content">
-                <section className="sidebar-section">
-                  <p className="sidebar-section-title">{t("Affichage")}</p>
-                  <div className="slice-3d-mode sidebar-mode" role="group" aria-label={t("Mode de coupe 3D")}>
-                    {(["none", "plane", "clip"] as Slice3DMode[]).map((mode) => (
-                      <button
-                        type="button"
-                        aria-pressed={slice3DMode === mode}
-                        className={slice3DMode === mode ? "is-active" : undefined}
-                        key={mode}
-                        onClick={() => {
-                          setHoveredRegionId(null);
-                          setSlice3DMode(mode);
-                        }}
-                      >
-                        {mode === "none" ? t("Cerveau entier") : mode === "plane" ? t("Plan de coupe") : t("Cerveau coupé")}
-                      </button>
-                    ))}
-                  </div>
-                  {slice3DMode === "clip" && (
-                    <div className="clip-side-control sidebar-clip-control">
-                      <span>{t("Côté conservé")}</span>
-                      <div role="group" aria-label={t("Côté anatomique conservé")}>
-                        {(["negative", "positive"] as ClipDirection[]).map((direction) => (
-                          <button
-                            type="button"
-                            aria-pressed={clipDirection === direction}
-                            className={clipDirection === direction ? "is-active" : undefined}
-                            key={direction}
-                            onClick={() => {
-                              setHoveredRegionId(null);
-                              setClipDirection(direction);
-                            }}
-                          >
-                            {direction === "negative"
-                              ? t(activeSlice.negativeSide)
-                              : t(activeSlice.positiveSide)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {(experimentExplorerActive || connectivityVisible || slice3DMode === "clip" || hasRegionSelection) && <div className="opacity-control">
-                    <div className="tool-heading">
-                      <label htmlFor="context-opacity">{t("Opacité du contexte")}</label>
-                      <output htmlFor="context-opacity">{Math.round(brainOpacity * 100)}%</output>
-                    </div>
-                    <input
-                      id="context-opacity"
-                      type="range"
-                      min="10"
-                      max="100"
-                      step="5"
-                      value={Math.round(brainOpacity * 100)}
-                      onChange={(event) => setBrainOpacity(Number(event.currentTarget.value) / 100)}
-                    />
-                  </div>}
-                </section>
+                <ViewerDisplayControls mode={slice3DMode}
+                  onModeChange={(mode) => { setHoveredRegionId(null); setSlice3DMode(mode); }}
+                  direction={clipDirection} onDirectionChange={(direction) => { setHoveredRegionId(null); setClipDirection(direction); }}
+                  sideLabels={{ negative: retainedSideLabel(activePlane, "negative", viewerSource), positive: retainedSideLabel(activePlane, "positive", viewerSource) }}
+                  opacity={brainOpacity} onOpacityChange={setBrainOpacity}
+                  opacityVisible={experimentExplorerActive || connectivityVisible || slice3DMode === "clip" || hasRegionSelection} />
                 {viewerSource === "subject" && !subjectAnnotationsAvailable && <section className="subject-next-action">
                   <strong>{t("Régions Allen")}</strong>
                   <span>{allenRegistrationState.status === "running" ? t("Recalage en cours")
@@ -2710,137 +2788,7 @@ export default function App() {
                     {allenRegistrationState.status === "running" ? t("Suivre le recalage") : t("Gérer le recalage")}
                   </button>
                 </section>}
-                <section
-                  className={`region-picker${viewerSource === "subject" && !subjectAnnotationsAvailable ? " is-hidden" : ""}`}
-                  aria-label={t("Régions anatomiques")}
-                >
-                  <div className="region-picker-heading">
-                    <span>{t("Régions")}</span>
-                    <span>
-                      {detailedAnnotations
-                        ? t(`${detailedAnnotations.structure_count} annotations`)
-                        : t(`${visibleRegionCount}/${REGIONS.length} visibles`)}
-                    </span>
-                  </div>
-                  {viewerSource === "allen" && <label className="bilateral-selection-toggle">
-                    <input type="checkbox" checked={bilateralSelection} onChange={(event) => setBilateralSelection(event.currentTarget.checked)} />
-                    Both hemispheres
-                  </label>}
-                  <label className="region-search">
-                    <span className="visually-hidden">{t("Rechercher une région")}</span>
-                    <input
-                      type="search"
-                      placeholder={t("Nom, acronyme ou identifiant")}
-                      value={regionSearch}
-                      onChange={(event) => setRegionSearch(event.currentTarget.value)}
-                    />
-                  </label>
-                  <div className="brain-visibility-row">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={wholeBrainVisible}
-                        onChange={toggleWholeBrain}
-                      />
-                      <span className="color-swatch whole-brain-swatch" aria-hidden="true" />
-                      <span>{t("Cerveau complet")}</span>
-                    </label>
-                    <button
-                      type="button"
-                      className="region-display-reset"
-                      onClick={resetRegionDisplay}
-                      title={t("Rétablir la visibilité des régions et quitter l'isolation")}
-                    >
-                      <RotateCcw size={14} aria-hidden="true" /> {t("Rétablir")}</button>
-                  </div>
-                  <div className="region-picker-list">
-                    {detailedAnnotations ? (
-                      <RegionTree
-                        onHover={hoverDetailedRegionFromTree}
-                        onSelect={selectDetailedRegionFromTree}
-                        search={regionSearch}
-                        selectedId={selectedDetailedRegionId ?? selectedRegionId}
-                        selectedIds={selectedIds}
-                        selectedSides={selectedSideLabels}
-                        hemisphereControls={viewerSource === "allen"}
-                        selections={selectedRegions}
-                        structures={detailedAnnotations.structures}
-                      />
-                    ) : (
-                      <p className="region-search-empty">{t("Chargement des annotations")}</p>
-                    )}
-                  </div>
-                </section>
-                {sliceAnnotationsEnabled && detailRegion && (
-                  <div className="region-info-slot">
-                    <aside
-                      className={`region-info${isolationSnapshot || selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id ? " has-actions" : ""}`}
-                      aria-live="polite"
-                    >
-              <div className="region-info-heading">
-                <span
-                  className="region-info-swatch"
-                  style={{ backgroundColor: detailRegion.color }}
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="region-info-label">
-                    {hasRegionSelection ? <LockKeyhole size={13} aria-hidden="true" /> : <MousePointer2 size={13} aria-hidden="true" />}
-                    {selectedRegions.length > 1 ? `${selectedRegions.length} selections` : selectedDetailedRegionId === detailRegion.id
-                      ? t("Sélection verrouillée")
-                      : selectedRegionId === detailRegion.id
-                        ? t("Sélection verrouillée")
-                        : t("Aperçu au survol")}
-                  </p>
-                  <h2>{detailRegion.name}{hasRegionSelection && selectedSideLabels.has(detailRegion.id) ? ` · ${selectedSideLabels.get(detailRegion.id)}` : ""}</h2>
-                </div>
-              </div>
-              <dl>
-                <div>
-                  <dt>{t("Acronyme")}</dt>
-                  <dd>{detailRegion.acronym}</dd>
-                </div>
-                <div>
-                  <dt>{t("Identifiant")}</dt>
-                  <dd>{detailRegion.id}</dd>
-                </div>
-                <div>
-                  <dt>{t("Couleur")}</dt>
-                  <dd>{detailRegion.color.toUpperCase()}</dd>
-                </div>
-                <div>
-                  <dt>{t("Parent")}</dt>
-                  <dd>
-                    {detailRegion.parentName
-                      ? `${detailRegion.parentName} (${detailRegion.parentId})`
-                      : t("Aucun")}
-                  </dd>
-                </div>
-              </dl>
-              {selectedRegions.length > 1 && <div className="region-selection-list" aria-label="Selected regions and hemispheres">
-                {selectedRegions.map((entry) => {
-                  const region = detailedStructureById.get(entry.id) ?? REGION_BY_ID.get(entry.id);
-                  const side = entry.hemisphere === "left" ? "Left" : entry.hemisphere === "right" ? "Right" : "Both";
-                  return <button type="button" key={regionSelectionKey(entry)} title={`Remove ${region?.name ?? entry.id} (${side})`}
-                    aria-label={`Remove ${region?.name ?? entry.id} (${side})`}
-                    onClick={() => setSelectedRegions((current) => current.filter((item) => regionSelectionKey(item) !== regionSelectionKey(entry)))}>
-                    {region?.acronym ?? entry.id} · {side}<X size={12} aria-hidden="true" />
-                  </button>;
-                })}
-              </div>}
-              {(isolationSnapshot || selectedDetailedRegionId === detailRegion.id || selectedRegionId === detailRegion.id) && (
-                <div className="region-actions">
-                  <button type="button" onClick={isolateSelectedRegion} title={t("Isoler les régions sélectionnées")}>
-                    {isolationSnapshot ? t("Retour") : t("Isoler")}
-                  </button>
-                </div>
-              )}
-                    </aside>
-                  </div>
-                )}
-                {isolationSnapshot && (!sliceAnnotationsEnabled || !detailRegion) && <div className="region-actions">
-                  <button type="button" onClick={isolateSelectedRegion}>{t("Retour")}</button>
-                </div>}
+                {regionSidebar}
               </div>
             )}
           </aside>
@@ -2891,6 +2839,7 @@ export default function App() {
             >
               <AtlasScene
                 cameraResetRevision={cameraResetRevision}
+                cameraViews={cameraViews}
                 key={sceneResetKey}
                 experimentExplorerActive={experimentExplorerActive}
                 experiments={visibleExperiments}
@@ -3015,6 +2964,7 @@ export default function App() {
                     <h2>{regionStatistics?.region_name ?? detailRegion?.name ?? t("Région Allen")}</h2>
                   </div>
                   <span>{activeModality.name}</span>
+                  {zeroPolicyControl}
                 </header>
                 {regionStatisticsPending && (
                   <div className="region-measurements-status">{t("Calcul en cours")}</div>
@@ -3026,7 +2976,9 @@ export default function App() {
                   <>
                     <dl className="region-measurements-grid">
                       <div><dt>{t("Voxels mesurés")}</dt><dd>{regionStatistics.valid_voxels}</dd></div>
-                      <div><dt>{t("Volume")}</dt><dd>{formatValue(regionStatistics.sampled_volume_mm3)} {t("mm³")}</dd></div>
+                      <div><dt>Sampled volume</dt><dd title={regionStatistics.sampled_volume_mm3 === null ? "Unknown NIfTI spatial units" : undefined}>
+                        {regionStatistics.sampled_volume_mm3 === null ? "n/a" : `${formatValue(regionStatistics.sampled_volume_mm3)} mm³`}
+                      </dd></div>
                       <div><dt>{t("Moyenne")}</dt><dd>{regionStatistics.statistics ? formatValue(regionStatistics.statistics.mean) : "n/a"}</dd></div>
                       <div><dt>{t("Médiane")}</dt><dd>{regionStatistics.statistics ? formatValue(regionStatistics.statistics.median) : "n/a"}</dd></div>
                       <div><dt>{t("Écart-type")}</dt><dd>{regionStatistics.statistics ? formatValue(regionStatistics.statistics.std) : "n/a"}</dd></div>
@@ -3036,7 +2988,9 @@ export default function App() {
                       <div><dt>{t("Percentile 95")}</dt><dd>{regionStatistics.statistics ? formatValue(regionStatistics.statistics.p95) : "n/a"}</dd></div>
                     </dl>
                     <p className="region-measurements-note">
-                      {regionStatistics.excluded_voxels} {t("voxels nuls ou non finis exclus · sous-régions incluses")}</p>
+                      {regionStatistics.excluded_voxels} {regionStatistics.zero_policy === "included"
+                        ? "non-finite voxels excluded · subregions included"
+                        : t("voxels nuls ou non finis exclus · sous-régions incluses")}</p>
                   </>
                 )}
               </section>
@@ -3245,6 +3199,7 @@ export default function App() {
             {viewerSource === "allen" && connectivityVisible && connectivityState.hasViewerAssets && (
               <ConnectivityReadout
                 inspection={activeConnectivityInspection}
+                threshold={connectivityThreshold}
                 pinned={connectivityPinnedInspection !== null}
                 region={inspectedConnectivityRegion}
                 onClear={clearConnectivityInspection}
@@ -3273,7 +3228,7 @@ export default function App() {
             <div className="slice-range-limits" aria-hidden="true"><span>0</span><span>{activeSliceCount - 1}</span></div>
           </div>
         </section>
-      </Workspace>
+      </Workspace>}
       <RegionTooltip
         name={hoveredExperiment
           ? `Experiment #${hoveredExperiment.id} / ${hoveredExperiment.primaryStructure.name || hoveredExperiment.primaryStructure.acronym}`

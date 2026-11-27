@@ -2,10 +2,43 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FrontSide, BackSide, Group, Matrix4, Mesh, MeshBasicMaterial, Plane, Quaternion, Vector2, Vector3 } from "three";
 import { compiledModule } from "./render-module.mjs";
-const { slicePlaneTransform, sliceSectionSide } = await import(compiledModule(new URL("../src/sceneGeometry.ts", import.meta.url)));
+const { sliceClippingPlane, slicePlaneTransform, sliceSectionSide, regionClippingPlanes } = await import(compiledModule(new URL("../src/sceneGeometry.ts", import.meta.url)));
 const { CUT_SURFACE_STENCIL, connectivityCutMask } = await import(compiledModule(new URL("../src/cutSurfaceMask.ts", import.meta.url)));
 const { visibleSceneHit, slicePixel, sliceRegionAt, atlasSurfaceLocation } = await import(compiledModule(new URL("../src/scenePicking.ts", import.meta.url)));
-const { MESH_CENTER_MM, ALLEN_SCENE_SCALE } = await import(compiledModule(new URL("../src/atlas.ts", import.meta.url)));
+const { MESH_CENTER_MM, ALLEN_SCENE_SCALE, retainedSideLabel } = await import(compiledModule(new URL("../src/atlas.ts", import.meta.url)));
+
+test("highlighted regions remain whole in clipped brain mode while context and hemisphere constraints remain valid", () => {
+  const slice = new Plane(new Vector3(0, 1, 0), 0);
+  const hemisphere = new Plane(new Vector3(1, 0, 0), 0);
+  assert.deepEqual(regionClippingPlanes(slice, true), []);
+  assert.deepEqual(regionClippingPlanes(slice, false), [slice]);
+  assert.deepEqual(regionClippingPlanes(slice, true, [hemisphere]), [hemisphere]);
+});
+
+test("Allen sagittal kept-side labels retain the matching documented injection center", () => {
+  const landmarks = [
+    { id: 180709230, side: "Right", um: [3010, 4370, 7970] },
+    { id: 475616836, side: "Left", um: [3680, 5000, 2730] },
+  ];
+  const midline = slicePlaneTransform("sagittal", 228, 25).position[2];
+  for (const direction of ["negative", "positive"]) {
+    const label = retainedSideLabel("sagittal", direction, "allen");
+    const clip = sliceClippingPlane("sagittal", midline, direction, "allen");
+    for (const { id, side, um } of landmarks) {
+      const world = new Vector3(...um.map((v, axis) => (v / 1000 - MESH_CENTER_MM[axis]) * ALLEN_SCENE_SCALE[axis]));
+      assert.equal(clip.distanceToPoint(world) >= 0, side === label, `${label}, experiment ${id}`);
+    }
+  }
+});
+
+test("imported sagittal labels and all non-sagittal kept-side labels stay unchanged", () => {
+  const labels = (plane, source) => ["negative", "positive"].map(dir => retainedSideLabel(plane, dir, source));
+  assert.deepEqual(labels("sagittal", "subject"), ["Right", "Left"]);
+  for (const source of ["allen", "subject"]) {
+    assert.deepEqual(labels("coronal", source), ["Anterior", "Posterior"]);
+    assert.deepEqual(labels("axial", source), ["Superior", "Inferior"]);
+  }
+});
 
 test("Allen scene is a proper rotation and preserves anatomical handedness", () => {
   const matrix = new Matrix4().makeScale(...ALLEN_SCENE_SCALE);

@@ -4,8 +4,8 @@ import json
 import sys
 from pathlib import Path
 
-import nibabel as nib
 import numpy as np
+from region_statistics import load_measurement_grid, sampled_values, summarize
 
 
 def main() -> None:
@@ -15,6 +15,7 @@ def main() -> None:
     parser.add_argument("--labels", type=Path, required=True)
     parser.add_argument("--modality-name", required=True)
     parser.add_argument("--region-ids", required=True)
+    parser.add_argument("--include-zeros", action="store_true")
     parser.add_argument(
         "--structures",
         type=Path,
@@ -31,17 +32,7 @@ def main() -> None:
     if unknown:
         raise ValueError(f"Structures Allen inconnues : {unknown[:5]}")
 
-    image = nib.load(args.input.resolve())
-    labels_image = nib.load(args.labels.resolve())
-    data = np.asarray(image.dataobj, dtype=np.float32)
-    labels = np.asarray(labels_image.dataobj, dtype=np.int32)
-    if data.shape != labels.shape or not np.allclose(
-        image.affine,
-        labels_image.affine,
-        rtol=1e-5,
-        atol=1e-4,
-    ):
-        raise ValueError("La modalité et les annotations Allen n'occupent pas la même grille")
+    data, labels, voxel_volume = load_measurement_grid(args.input, args.labels)
 
     flat_labels = labels.reshape(-1)
     flat_data = data.reshape(-1)
@@ -57,7 +48,7 @@ def main() -> None:
             continue
         values = sorted_data[int(start):int(start + count)]
         all_counts[numeric_id] = int(count)
-        valid_values[numeric_id] = values[np.isfinite(values) & (values != 0)]
+        valid_values[numeric_id] = sampled_values(values, args.include_zeros)
 
     descendants: dict[int, list[int]] = {region_id: [] for region_id in requested}
     requested_set = set(requested)
@@ -68,7 +59,7 @@ def main() -> None:
             if ancestor_id in requested_set:
                 descendants[ancestor_id].append(structure_id)
 
-    voxel_volume = float(np.prod(image.header.get_zooms()[:3]))
+    statistic_columns = ("mean", "std", "median", "min", "max", "p05", "p25", "p75", "p95")
     writer = csv.writer(
         sys.stdout,
         delimiter=";",
@@ -78,7 +69,7 @@ def main() -> None:
     writer.writerow([
         "modality", "region_id", "acronym", "region", "descendant_count",
         "region_voxels", "valid_voxels", "excluded_voxels", "sampled_volume_mm3",
-        "mean", "std", "median", "min", "max", "p05", "p25", "p75", "p95",
+        *statistic_columns, "zero_policy",
     ])
     for region_id in requested:
         structure = structures_by_id[region_id]
@@ -95,17 +86,11 @@ def main() -> None:
             region_voxels,
             int(values.size),
             region_voxels - int(values.size),
-            f"{values.size * voxel_volume:.9g}",
+            f"{values.size * voxel_volume:.9g}" if voxel_volume is not None else "n/a",
         ]
-        if values.size:
-            statistics = [
-                np.mean(values), np.std(values), np.median(values), np.min(values), np.max(values),
-                np.percentile(values, 5), np.percentile(values, 25),
-                np.percentile(values, 75), np.percentile(values, 95),
-            ]
-            row.extend(f"{float(value):.9g}" for value in statistics)
-        else:
-            row.extend(["n/a"] * 9)
+        statistics = summarize(values)
+        row.extend(f"{statistics[key]:.9g}" if statistics is not None else "n/a" for key in statistic_columns)
+        row.append("included" if args.include_zeros else "excluded")
         writer.writerow(row)
 
 

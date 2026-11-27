@@ -1,4 +1,4 @@
-import { sliceCount, type SlicePlane, type SliceResolution } from "./atlas";
+import { nearestAllenSliceIndex, sliceCount, REGION_BY_ID, type SlicePlane, type SliceResolution } from "./atlas";
 
 export type DetailedAnnotationStructure = {
   acronym: string;
@@ -19,15 +19,16 @@ export type DetailedAnnotationManifest = {
   structures: DetailedAnnotationStructure[];
 };
 
+export function majorRegionIdFor(structure: DetailedAnnotationStructure) {
+  return [...structure.path].reverse().find((id) => REGION_BY_ID.has(id)) ?? null;
+}
+
 function detailedAnnotationIndex(
   plane: SlicePlane,
   index: number,
   resolution: SliceResolution,
 ) {
-  if (resolution === 25) return index;
-  const sourceLastIndex = Math.max(1, sliceCount(plane, resolution) - 1);
-  const detailedLastIndex = sliceCount(plane, 25) - 1;
-  return Math.round((index / sourceLastIndex) * detailedLastIndex);
+  return nearestAllenSliceIndex(index * resolution, 25, sliceCount(plane, 25));
 }
 
 export function detailedAnnotationMaskUrl(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type WheelEventHandler } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode, type WheelEventHandler } from "react";
 import { Minus, Plus, RotateCcw } from "lucide-react";
 import { useI18n } from "./i18n";
 import { loadConnectivityPixels } from "./connectivitySliceCache";
@@ -27,7 +27,7 @@ export function consumeSliceZoomWheel(
   change(-Math.max(-3, Math.min(3, steps)));
 }
 
-export default function SliceViewport({ children, zoomEnabled = false, className = "slice-image-wrap", onWheel, busy, brainMaskSrc, brainMaskData, orientation }: {
+export default function SliceViewport({ children, zoomEnabled = false, className = "slice-image-wrap", onWheel, busy, brainMaskSrc, brainMaskData, orientation, interactionProps }: {
   children: ReactNode;
   zoomEnabled?: boolean;
   className?: string;
@@ -36,6 +36,7 @@ export default function SliceViewport({ children, zoomEnabled = false, className
   brainMaskSrc?: string;
   brainMaskData?: ModalitySlice | null;
   orientation?: SlicePlane;
+  interactionProps?: Pick<HTMLAttributes<HTMLDivElement>, "onPointerMove" | "onPointerLeave" | "onClick">;
 }) {
   const { t } = useI18n();
   const [view, setView] = useState<{ zoom: number; pan: { x: number; y: number } | null }>({ zoom: 100, pan: null });
@@ -109,7 +110,7 @@ export default function SliceViewport({ children, zoomEnabled = false, className
   const currentTransform = transform(view);
   const effectiveZoom = currentTransform.zoom;
   const atLimit = zoom >= currentTransform.limit;
-  return <div ref={ref} className={`${className}${zoomEnabled ? " is-zoomable" : ""}${dragging ? " is-panning" : ""}`} onWheel={onWheel} aria-busy={busy}
+  return <div ref={ref} {...interactionProps} className={`${className}${zoomEnabled ? " is-zoomable" : ""}${dragging ? " is-panning" : ""}`} onWheel={onWheel} aria-busy={busy}
     onContextMenu={(event) => { if (zoomEnabled) event.preventDefault(); }}
     onPointerDownCapture={(event) => {
       if (!zoomEnabled) return;

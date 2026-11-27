@@ -1,10 +1,13 @@
-import { BackSide, FrontSide, Matrix4, Quaternion, Vector3 } from "three";
+import { BackSide, FrontSide, Matrix4, Plane, Quaternion, Vector3 } from "three";
 
 import {
   ATLAS_SIZE_MM,
   ATLAS_VOLUME_CENTER_MM,
+  ALLEN_SCENE_SCALE,
+  SUBJECT_SCENE_SCALE,
   SLICE_PLANES,
   resolutionMm,
+  type ClipDirection,
   type SlicePlane,
   type SliceResolution,
 } from "./atlas";
@@ -14,6 +17,18 @@ export type SlicePlaneTransform = {
   quaternion: Quaternion;
   size: [number, number];
 };
+
+export function regionClippingPlanes(plane: Plane | null, highlighted: boolean, hemispherePlanes: Plane[] = []) {
+  return [...(plane && !highlighted ? [plane] : []), ...hemispherePlanes];
+}
+
+export function sliceClippingPlane(plane: SlicePlane, offset: number, direction: ClipDirection, source: "allen" | "subject") {
+  const axis = plane === "coronal" ? 0 : plane === "axial" ? 1 : 2;
+  const sign = direction === "positive" ? 1 : -1;
+  const scale = source === "allen" ? ALLEN_SCENE_SCALE : SUBJECT_SCENE_SCALE;
+  const normal = new Vector3().setComponent(axis, sign * scale[axis]);
+  return new Plane(normal, -sign * offset);
+}
 
 export function sliceSectionSide(quaternion: Quaternion, clippingNormal: Vector3, imported = false) {
   const frontNormal = new Vector3(0, 0, 1).applyQuaternion(quaternion);

@@ -1,4 +1,4 @@
-import type { SlicePlane } from "./atlas";
+import { ALLEN_ML_SIDES, type SlicePlane } from "./atlas";
 
 export type Hemisphere = "both" | "left" | "right";
 export type SelectedRegion = { id: number; detailed: boolean; hemisphere?: Hemisphere };
@@ -19,7 +19,7 @@ export function previewSelectionHemisphere(selected: Hemisphere | null, preview:
 
 // Allen CCF/API: increasing ML runs from left to right (verified against injection records).
 export function atlasMLHemisphere(coordinate: number, midline: number): Hemisphere {
-  return coordinate < midline ? "left" : "right";
+  return coordinate < midline ? ALLEN_ML_SIDES.negative : ALLEN_ML_SIDES.positive;
 }
 
 export function atlasSliceHemisphere(plane: SlicePlane, horizontal: number, index: number, sagittalCount: number): Hemisphere {

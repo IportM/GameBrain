@@ -11,17 +11,7 @@ from scipy import ndimage
 from skimage import measure
 
 
-PLANES = {
-    "coronal": {"axis": 0, "transpose": False},
-    "sagittal": {"axis": 2, "transpose": True},
-    "axial": {"axis": 1, "transpose": False},
-}
-
-
-def plane_slice(volume: np.ndarray, plane: str, index: int) -> np.ndarray:
-    image = np.take(volume, index, axis=int(PLANES[plane]["axis"]))
-    result = np.asarray(image).T if PLANES[plane]["transpose"] else np.asarray(image)
-    return np.fliplr(result) if plane == "sagittal" else result
+from native_slices import PLANES, display_grid, plane_slice
 
 
 def export_slices(volume: np.ndarray, mask: np.ndarray, output: Path) -> dict[str, int]:
@@ -105,19 +95,21 @@ def main() -> None:
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--mask", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reindexed-reference", action="store_true")
     args = parser.parse_args()
     source = args.input.resolve()
     mask_source = args.mask.resolve()
     output = args.output.resolve()
     image = nib.load(source)
+    mask_image = nib.load(mask_source)
+    if len(image.shape) != 3 or mask_image.shape != image.shape or not np.allclose(
+        mask_image.affine, image.affine, rtol=1e-5, atol=1e-4
+    ):
+        raise ValueError("The brain mask and reference must share the same native 3D grid.")
     native_volume = np.asarray(image.dataobj, dtype=np.float32)
-    volume = np.flip(np.transpose(native_volume, (1, 2, 0)), axis=(0, 1))
-    native_mask = np.asarray(nib.load(mask_source).dataobj) > 0.5
-    mask = np.flip(np.transpose(native_mask, (1, 2, 0)), axis=(0, 1))
-    if volume.ndim != 3:
-        raise ValueError(f"Image NIfTI 3D attendue, dimensions reçues : {volume.shape}")
-    if mask.shape != volume.shape:
-        raise ValueError(f"Masque incompatible : image {volume.shape}, masque {mask.shape}")
+    volume = display_grid(native_volume)
+    native_mask = np.asarray(mask_image.dataobj) > 0.5
+    mask = display_grid(native_mask)
     native_spacing = np.asarray(image.header.get_zooms()[:3], dtype=np.float32)
     spacing = native_spacing[[1, 2, 0]]
     if np.any(spacing <= 0):
@@ -152,6 +144,7 @@ def main() -> None:
             },
         },
         "orientation": "site_allen_axes",
+        "reindexed_reference": args.reindexed_reference,
         "mesh": "subject.glb",
     }
     (output / "manifest.json").write_text(

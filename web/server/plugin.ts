@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -25,11 +26,13 @@ import {
 import { isLocalApiRequest } from "./security";
 import { createPythonEnvironment } from "./pythonEnvironment";
 import { createProgressWatchdog } from "./progressWatchdog";
+import { createRegionalMeasurements } from "./regionalMeasurements";
+import { canExportLabelsOnly, invalidateRegistrationResults, readRegistrationResult, registrationMarker } from "./registrationResults";
 import { createTaskSupervisor } from "./taskSupervisor";
 import type { IncomingMessage } from "node:http";
 import type { WriteStream } from "node:fs";
 import { createTaskProgress } from "./taskProgress";
-import { CONNECTIVITY_RESOLUTION_UM, downloadedExperiments, hasCurrentConnectivityQuality, invalidateConnectivityLibrary, nativeConnectivityMatchesSource, readyExperiment, readExperimentMetadata } from "./connectivityLibrary";
+import { CONNECTIVITY_RESOLUTION_UM, downloadedExperiments, hasCurrentConnectivityQuality, invalidateConnectivityLibrary, latestReadyExperiment, nativeConnectivityMatchesSource, publishExperiment, readyExperiment, readConnectivityManifest } from "./connectivityLibrary";
 type ImportStatus = "idle" | "uploading" | "running" | "completed" | "failed";
 type ImportState = {
   status: ImportStatus;
@@ -64,15 +67,16 @@ type NativeConnectivityState = {
   logTail: string[];
 };
 
-export function importApi(): Plugin {
-  const webRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const projectRoot = resolve(webRoot, "..");
+export function importApi(
+  projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
+  environment = createPythonEnvironment(projectRoot),
+  tasks = createTaskSupervisor(),
+): Plugin {
   let python = processEnv.GAMEBRAIN_PYTHON
     ? resolve(projectRoot, processEnv.GAMEBRAIN_PYTHON)
     : platform === "win32"
       ? resolve(projectRoot, ".venv-registration", "Scripts", "python.exe")
       : resolve(projectRoot, ".venv-registration", "bin", "python");
-  const environment = createPythonEnvironment(projectRoot);
   const missingFileMessage = (path: string) => path === python
     ? "Python introuvable. Dans le dossier web, lancez pnpm run setup puis redémarrez le site."
     : `Fichier manquant : ${path}`;
@@ -95,10 +99,17 @@ export function importApi(): Plugin {
     }
   };
   let process: ChildProcessWithoutNullStreams | null = null;
-  const tasks = createTaskSupervisor();
   let cancellationGeneration = 0;
   let serverClosing = false;
+  let maintenanceMessage = "";
   const spawnTask = tasks.spawn;
+  const measurements = createRegionalMeasurements(
+    { statistics: regionStatisticsScript, csv: regionStatisticsExportScript },
+    (args) => spawnTask(python, args, {
+      cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+    }),
+    tasks.trackUpload,
+  );
   const watchUpload = (request: IncomingMessage, destination: WriteStream, input: string, onStop: () => void) => {
     let stopped = false;
     const cancel = () => {
@@ -117,12 +128,18 @@ export function importApi(): Plugin {
     return () => stopped;
   };
   let registrationProcess: ChildProcessWithoutNullStreams | null = null;
+  let publishedRegistration: ReturnType<typeof readRegistrationResult> = null;
   let connectivityProcess: ChildProcessWithoutNullStreams | null = null;
   let connectivityStopReason: string | null = null;
   let connectivityWatchdog: ReturnType<typeof createProgressWatchdog> | null = null;
   let nativeConnectivityProcess: ChildProcessWithoutNullStreams | null = null;
   let modalityProcess: ChildProcessWithoutNullStreams | null = null;
   let qcProcess: ChildProcessWithoutNullStreams | null = null;
+  let hemisphereProcess: ChildProcessWithoutNullStreams | null = null;
+  let hemisphereJob: Promise<boolean> | null = null;
+  let hemisphereError = "";
+  let envelopeProcess: ChildProcessWithoutNullStreams | null = null;
+  let rgbUploading = false;
   let qcJob: Promise<boolean> | null = null;
   let qcReadyKey = "";
   let currentOutput: string | null = null;
@@ -134,9 +151,12 @@ export function importApi(): Plugin {
   let nativeRegionWorkerBuffer = "";
   const nativeRegionPending = new Map<string, (success: boolean) => void>();
   const nativePickPending = new Map<string, (regionId: number | null) => void>();
+  const nativeRegionsBusy = () => nativeRegionJobs.size > 0 || nativePickPending.size > 0 || hemisphereProcess !== null;
   let nativePickSequence = 0;
   const stopNativeRegionWorker = async () => {
     const worker = nativeRegionWorker;
+    if (worker) await tasks.stop(worker);
+    if (nativeRegionWorker !== worker) return;
     nativeRegionWorker = null;
     nativeRegionWorkerKey = "";
     nativeRegionWorkerBuffer = "";
@@ -144,18 +164,6 @@ export function importApi(): Plugin {
     nativeRegionPending.clear();
     for (const resolvePending of nativePickPending.values()) resolvePending(null);
     nativePickPending.clear();
-    if (!worker || worker.exitCode !== null) return;
-    await new Promise<void>((resolveStopped) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        resolveStopped();
-      };
-      worker.once("close", finish);
-      worker.kill();
-      setTimeout(finish, 2_000);
-    });
   };
 
   const clearDirectory = (directory: string) => {
@@ -244,6 +252,8 @@ export function importApi(): Plugin {
     nativeRegionWorker?.kill();
     for (const resolvePending of nativeRegionPending.values()) resolvePending(false);
     nativeRegionPending.clear();
+    for (const resolvePending of nativePickPending.values()) resolvePending(null);
+    nativePickPending.clear();
     nativeRegionWorkerKey = workerKey;
     nativeRegionWorkerBuffer = "";
     nativeRegionWorker = spawnTask(
@@ -263,7 +273,9 @@ export function importApi(): Plugin {
         windowsHide: true,
       },
     );
-    nativeRegionWorker.stdout.on("data", (chunk: Buffer) => {
+    const worker = nativeRegionWorker;
+    worker.stdout.on("data", (chunk: Buffer) => {
+      if (worker !== nativeRegionWorker) return;
       nativeRegionWorkerBuffer += chunk.toString("utf8");
       const lines = nativeRegionWorkerBuffer.split(/\r?\n/);
       nativeRegionWorkerBuffer = lines.pop() ?? "";
@@ -273,6 +285,7 @@ export function importApi(): Plugin {
           const message = JSON.parse(line) as {
             requestId?: string;
             regionId?: number;
+            hemisphere?: string;
             ok?: boolean;
           };
           if (message.requestId !== undefined) {
@@ -285,7 +298,7 @@ export function importApi(): Plugin {
             continue;
           }
           if (message.regionId === undefined) continue;
-          const key = String(message.regionId);
+          const key = `${message.regionId}${message.hemisphere ? ':' + message.hemisphere : ''}`;
           nativeRegionPending.get(key)?.(Boolean(message.ok));
           nativeRegionPending.delete(key);
         } catch {
@@ -294,6 +307,7 @@ export function importApi(): Plugin {
       }
     });
     const stopWorker = () => {
+      if (worker !== nativeRegionWorker) return;
       for (const resolvePending of nativeRegionPending.values()) resolvePending(false);
       nativeRegionPending.clear();
       for (const resolvePending of nativePickPending.values()) resolvePending(null);
@@ -307,7 +321,7 @@ export function importApi(): Plugin {
   };
 
   const warmCurrentNativeRegionWorker = () => {
-    if (serverClosing || tasks.stopping) return;
+    if (serverClosing || tasks.stopping || maintenanceMessage || !publishedRegistration) return;
     if (!currentOutput) return;
     const registrationOutput = resolve(currentOutput, "..", "registration");
     const labels = resolve(registrationOutput, "allen_labels_in_input_space.nii.gz");
@@ -320,6 +334,41 @@ export function importApi(): Plugin {
     ) {
       startNativeRegionWorker(labels, volumeCache, resolve(nativeWeb, "detailed-regions"));
     }
+  };
+
+  const hemispheresReady = (registration: string) => {
+    try {
+      const marker = JSON.parse(readFileSync(resolve(registration, "native-web", "native-hemispheres.json"), "utf8"));
+      return marker.version === 1 && marker.core_mtime_ns === statSync(resolve(registration, "registration_manifest.json"), { bigint: true }).mtimeNs.toString()
+        && ["bin", "npy"].every((extension) => existsSync(resolve(registration, "native-web", `native-hemispheres.${extension}`)));
+    } catch { return false; }
+  };
+  const ensureNativeHemispheres = (registration: string) => {
+    if (hemispheresReady(registration)) return Promise.resolve(true);
+    if (hemisphereJob) return hemisphereJob;
+    if (tasks.stopping) { hemisphereError = "Hemisphere projection stopped."; return Promise.resolve(false); }
+    if (importingImage() || registrationProcess) return Promise.resolve(false);
+    const generation = cancellationGeneration;
+    hemisphereError = "";
+    hemisphereJob = new Promise<boolean>((done) => {
+      const child = spawnTask(python, [resolve(projectRoot, "registration", "src", "prepare_native_hemispheres.py"), "--registration", registration], {
+        cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+      });
+      hemisphereProcess = child;
+      child.stdout.resume();
+      child.stderr.on("data", (chunk: Buffer) => { hemisphereError = (hemisphereError + chunk.toString("utf8")).slice(-3000); });
+      child.once("error", (error) => { hemisphereError = error.message; done(false); });
+      child.once("close", (code) => {
+        if (generation !== cancellationGeneration || serverClosing || tasks.stopping) {
+          hemisphereError = "Hemisphere projection stopped."; done(false); return;
+        }
+        const success = code === 0 && hemispheresReady(registration);
+        if (!success && !hemisphereError) hemisphereError = "Hemisphere projection did not finish.";
+        done(success);
+      });
+    }).catch((error) => { hemisphereError = String(error); return false; })
+      .finally(() => { hemisphereProcess = null; hemisphereJob = null; });
+    return hemisphereJob;
   };
 
   const ensureNativeRegionMesh = (
@@ -353,7 +402,7 @@ export function importApi(): Plugin {
     point: [number, number, number],
     direction: [number, number, number],
   ) => {
-    if (!currentOutput) return Promise.resolve<number | null>(null);
+    if (!currentOutput || !publishedRegistration) return Promise.resolve<number | null>(null);
     const registrationOutput = resolve(currentOutput, "..", "registration");
     const labels = resolve(registrationOutput, "allen_labels_in_input_space.nii.gz");
     const nativeWeb = resolve(registrationOutput, "native-web");
@@ -380,20 +429,7 @@ export function importApi(): Plugin {
   const restoreLatestRegistration = () => {
     if (!currentOutput) return;
     const output = resolve(currentOutput, "..", "registration");
-    const manifest = resolve(output, "registration_manifest.json");
-    const nativeManifest = resolve(output, "native-web", "manifest.json");
-    const interruptionMarker = resolve(output, ".gamebrain-running.json");
-    if (existsSync(manifest) && existsSync(nativeManifest)) {
-      rmSync(interruptionMarker, { force: true });
-      registrationState = {
-        status: "completed",
-        startedAt: null,
-        finishedAt: statSync(nativeManifest).mtime.toISOString(),
-        message: "Recalage Allen terminé",
-        logTail: [],
-      };
-      return;
-    }
+    const interruptionMarker = registrationMarker(output);
     if (existsSync(interruptionMarker)) {
       registrationState = {
         status: "failed",
@@ -402,33 +438,37 @@ export function importApi(): Plugin {
         message: "Le recalage précédent a été interrompu. Vous pouvez le relancer.",
         logTail: ["Calcul interrompu lors de l'arrêt du serveur"],
       };
+      return;
+    }
+    publishedRegistration = readRegistrationResult(output);
+    if (publishedRegistration) {
+      registrationState = { status: "completed", startedAt: null, finishedAt: publishedRegistration.finishedAt,
+        message: "Recalage Allen terminé", logTail: [] };
+    } else if (existsSync(resolve(output, "native-web", "manifest.json"))) {
+      registrationState = { status: "failed", startedAt: null, finishedAt: null,
+        message: "Registration results are incomplete. Run registration again.", logTail: [] };
     }
   };
   restoreLatestRegistration();
 
   const restoreLatestConnectivity = () => {
-    if (!existsSync(connectivityRoot)) return;
-    const latest = readdirSync(connectivityRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => resolve(connectivityRoot, entry.name, "web", "manifest.json"))
-      .filter((path) => existsSync(path))
-      .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0];
+    const latest = latestReadyExperiment(connectivityRoot);
     if (!latest) return;
-    const manifest = JSON.parse(readFileSync(latest, "utf8"));
-    currentConnectivityOutput = dirname(latest);
+    currentConnectivityOutput = resolve(connectivityRoot, String(latest.id), "web");
     connectivityState = {
       status: "completed",
       startedAt: null,
-      finishedAt: statSync(latest).mtime.toISOString(),
-      message: `Expérience Allen ${manifest.experiment_id} prête`,
+      finishedAt: latest.finishedAt,
+      message: `Expérience Allen ${latest.id} prête`,
       logTail: [],
-      experimentId: Number(manifest.experiment_id),
-      metadata: readExperimentMetadata(connectivityRoot, Number(manifest.experiment_id)),
+      experimentId: latest.id,
+      metadata: latest.metadata,
     };
-    void loadConnectivityExperiment(connectivityState.experimentId)
+    if (latest.metadata) return;
+    void loadConnectivityExperiment(latest.id)
       .then((metadata) => {
-        persistExperimentMetadata(Number(manifest.experiment_id), metadata);
-        if (connectivityState.experimentId === Number(manifest.experiment_id)) {
+        persistExperimentMetadata(latest.id, metadata);
+        if (connectivityState.experimentId === latest.id) {
           connectivityState = { ...connectivityState, metadata };
         }
       })
@@ -511,7 +551,17 @@ export function importApi(): Plugin {
   };
   const currentRareInput = () => {
     if (!currentOutput) return null;
+    const fa = viewerManifest()?.native?.fa;
+    if (fa) {
+      if (!/^native-fa\/\d+\/reference\.nii\.gz$/.test(fa.reference_path)) return null;
+      const reference = resolve(currentOutput, fa.reference_path);
+      return existsSync(reference) ? reference : null;
+    }
     const job = resolve(currentOutput, "..");
+    if (viewerManifest()?.reindexed_reference === true) {
+      const reference = resolve(job, "extraction", "reference-ras.nii.gz");
+      return existsSync(reference) ? reference : null;
+    }
     return [resolve(job, "input.nii.gz"), resolve(job, "input.nii")]
       .find((path) => existsSync(path)) ?? null;
   };
@@ -551,56 +601,12 @@ export function importApi(): Plugin {
     modalities: modalityRecords(),
     sessions: sessionRecords(),
   });
-  const nativeRegistrationManifest = () => currentOutput
-    ? resolve(currentOutput, "..", "registration", "native-web", "manifest.json")
-    : null;
-  const reusableRegistration = (output: string) => {
-    const labels = resolve(output, "allen_labels_in_input_space.nii.gz");
-    const manifestPath = resolve(output, "registration_manifest.json");
-    if (!existsSync(labels) || !existsSync(manifestPath)) return false;
-    try {
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-      return manifest.transform_type === "antsRegistrationSyN[s]"
-        && basename(String(manifest.template ?? "").replaceAll("\\", "/")) === "registration_allen_ccf2017_100um.nii.gz";
-    } catch {
-      return false;
-    }
-  };
-  const registrationResponsePayload = () => {
-    const manifest = nativeRegistrationManifest();
-    const registrationOutput = currentOutput ? resolve(currentOutput, "..", "registration") : null;
-    const registrationManifest = registrationOutput
-      ? resolve(registrationOutput, "registration_manifest.json")
-      : null;
-    const completedAssets = Boolean(
-      !registrationProcess
-      && registrationOutput
-      && registrationManifest
-      && manifest
-      && reusableRegistration(registrationOutput)
-      && existsSync(manifest)
-      && statSync(manifest).mtimeMs >= statSync(registrationManifest).mtimeMs,
-    );
-    const nativeManifest = manifest && existsSync(manifest)
-      ? JSON.parse(readFileSync(manifest, "utf8"))
-      : null;
-    return {
-      ...registrationState,
-      progress: registrationState.status === "running" ? registrationProgress.current : null,
-      ...(completedAssets && registrationState.status !== "running"
-        ? {
-            status: "completed" as const,
-            finishedAt: statSync(manifest!).mtime.toISOString(),
-            message: "Recalage Allen terminé",
-            logTail: [],
-          }
-        : {}),
-      hasNativeAssets: Boolean(manifest && existsSync(manifest)),
-      nativeRegionIds: Array.isArray(nativeManifest?.available_regions)
-        ? nativeManifest.available_regions
-        : [],
-    };
-  };
+  const registrationResponsePayload = () => ({
+    ...registrationState,
+    progress: registrationState.status === "running" ? registrationProgress.current : null,
+    hasNativeAssets: Boolean(publishedRegistration),
+    nativeRegionIds: publishedRegistration?.regionIds ?? [],
+  });
   const pushLog = (chunk: Buffer) => {
     const lines = chunk.toString("utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("[PROGRESS]"));
     state = { ...state, logTail: [...state.logTail, ...lines].slice(-8) };
@@ -616,18 +622,18 @@ export function importApi(): Plugin {
     const manifestPath = currentConnectivityOutput
       ? resolve(currentConnectivityOutput, "manifest.json")
       : null;
-    const nativeOutput = currentOutput && connectivityState.experimentId
+    const nativeOutput = currentOutput && publishedRegistration && connectivityState.experimentId
       ? resolve(currentOutput, "..", "registration", "native-connectivity", String(connectivityState.experimentId), "web")
       : null;
     const nativeManifest = nativeOutput ? resolve(nativeOutput, "manifest.json") : null;
-    const sourceData = manifestPath && existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null;
-    const nativeData = nativeManifest && existsSync(nativeManifest) ? JSON.parse(readFileSync(nativeManifest, "utf8")) : null;
+    const sourceData = readConnectivityManifest(manifestPath, connectivityState.experimentId);
+    const nativeData = readConnectivityManifest(nativeManifest, connectivityState.experimentId);
     const nativeReady = Boolean(sourceData && nativeData && nativeConnectivityMatchesSource(nativeData, sourceData));
     return {
       ...connectivityState,
       progress: connectivityState.status === "running" ? connectivityProgress.current : null,
       nativeProgress: nativeConnectivityState.status === "running" ? nativeProgress.current : null,
-      hasViewerAssets: Boolean(manifestPath && existsSync(manifestPath)),
+      hasViewerAssets: Boolean(sourceData),
       viewerManifest: sourceData,
       nativeStatus: nativeConnectivityState.status,
       nativeFinishedAt: nativeReady && nativeManifest
@@ -649,9 +655,21 @@ export function importApi(): Plugin {
       logTail: [...connectivityState.logTail, ...lines].slice(-10),
     };
   };
-  const start = (input: string, output: string, fileName: string, previousFileName: string | null = null) => {
+  const importingImage = () => Boolean(process) || Boolean(envelopeProcess) || rgbUploading || state.status === "uploading";
+  const clearSubjectResults = () => {
+    publishedRegistration = null;
+    registrationState = { status: "idle", startedAt: null, finishedAt: null,
+      message: "Le recalage Allen n'a pas encore été lancé", logTail: [] };
+    nativeConnectivityState = { status: "idle", message: "Projetez la carte dans l'image importée", logTail: [] };
+    modalityStatus = "idle";
+    modalityMessage = "Importez une modalité NIfTI 3D";
+    modalityBinaryCache.clear();
+    qcReadyKey = "";
+  };
+  const start = (input: string, output: string, fileName: string, previousFileName: string | null = null, native = false) => {
     if (process) return;
-    const missing = [python, script, input].find((path) => !existsSync(path));
+    const prepareScript = native ? resolve(projectRoot, "registration", "src", "prepare_native_viewer.py") : script;
+    const missing = [python, prepareScript, input].find((path) => !existsSync(path));
     if (missing) {
       state = { ...state, status: "failed", finishedAt: new Date().toISOString(), message: missingFileMessage(missing) };
       return;
@@ -660,22 +678,16 @@ export function importApi(): Plugin {
       status: "running",
       startedAt: new Date().toISOString(),
       finishedAt: null,
-      message: "Extraction du cerveau et préparation de l'image",
-      logTail: ["Extraction cérébrale en cours"],
+      message: native ? "Preparing native image" : "Extraction du cerveau et préparation de l'image",
+      logTail: [native ? "Native grid, no extraction or registration" : "Extraction cérébrale en cours"],
       fileName,
     };
-    registrationState = {
-      status: "idle",
-      startedAt: null,
-      finishedAt: null,
-      message: "Le recalage Allen n'a pas encore été lancé",
-      logTail: [],
-    };
-    process = spawnTask(python, [script, "--input", input, "--output", output], {
+    const child = spawnTask(python, [prepareScript, "--input", input, "--output", output], {
       cwd: projectRoot,
       env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
       windowsHide: true,
     });
+    process = child;
     process.stdout.on("data", pushLog);
     importProgress.reset();
     process.stdout.on("data", (chunk: Buffer) => importProgress.push(chunk));
@@ -685,8 +697,12 @@ export function importApi(): Plugin {
       process = null;
     });
     process.on("close", (code) => {
+      if (process !== child) return;
       const succeeded = code === 0 && existsSync(resolve(output, "manifest.json"));
-      if (succeeded) currentOutput = output;
+      if (succeeded) {
+        currentOutput = output;
+        clearSubjectResults();
+      }
       const lastLogLine = state.logTail[state.logTail.length - 1];
       state = {
         ...state,
@@ -726,7 +742,18 @@ export function importApi(): Plugin {
         if (request.url === "/api/tasks/status" && request.method === "GET") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.setHeader("Cache-Control", "no-store");
-          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0, stopping: tasks.stopping }));
+          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0 || measurements.inUse(), stopping: tasks.stopping }));
+          return;
+        }
+        if (maintenanceMessage && request.url?.startsWith("/api/") && !(request.method === "GET" && /\/(status|environment)$/.test(request.url))) {
+          response.statusCode = 409;
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          const group = request.url.split("/")[2];
+          const state = group === "modalities" || group === "sessions" ? modalityResponsePayload()
+            : group === "import" ? responsePayload()
+            : group === "allen-registration" ? registrationResponsePayload()
+            : group === "connectivity" ? connectivityResponsePayload() : {};
+          response.end(JSON.stringify({ ...state, message: maintenanceMessage }));
           return;
         }
         if (request.url === "/api/tasks/cancel" && request.method === "DELETE") {
@@ -736,6 +763,9 @@ export function importApi(): Plugin {
             connectivity: Boolean(connectivityProcess), native: Boolean(nativeConnectivityProcess),
             modality: Boolean(modalityProcess) || modalityStatus === "uploading",
           };
+          const interruptedNativeManifest = interrupted.native && currentOutput && connectivityState.experimentId
+            ? resolve(currentOutput, "..", "registration", "native-connectivity", String(connectivityState.experimentId), "web", "manifest.json")
+            : null;
           cancellationGeneration += 1;
           if (interrupted.connectivity) connectivityStopReason = "Stopped by user";
           connectivityWatchdog?.stop();
@@ -746,19 +776,14 @@ export function importApi(): Plugin {
             if (interrupted.image && state.status !== "completed") state = { ...state, status: "failed", finishedAt, message: "Stopped by user" };
             if (interrupted.registration && registrationState.status !== "completed") {
               registrationState = { ...registrationState, status: "failed", finishedAt, message: "Stopped by user" };
-              if (currentOutput) {
-                const directory = resolve(currentOutput, "..", "registration");
-                for (const file of ["registration_manifest.json", "native-web/manifest.json", "web/manifest.json"]) rmSync(resolve(directory, file), { force: true });
-              }
             }
             if (interrupted.connectivity && connectivityState.status !== "completed") {
               connectivityState = { ...connectivityState, status: "failed", finishedAt, message: "Stopped by user" };
-              if (currentConnectivityOutput) rmSync(resolve(currentConnectivityOutput, "manifest.json"), { force: true });
               invalidateConnectivityLibrary(connectivityRoot);
             }
             if (interrupted.native && nativeConnectivityState.status !== "completed") {
               nativeConnectivityState = { ...nativeConnectivityState, status: "failed", message: "Stopped by user" };
-              if (currentOutput && connectivityState.experimentId) rmSync(resolve(currentOutput, "..", "registration", "native-connectivity", String(connectivityState.experimentId), "web", "manifest.json"), { force: true });
+              if (interruptedNativeManifest) rmSync(interruptedNativeManifest, { force: true });
             }
             if (interrupted.modality && modalityStatus !== "completed") { modalityStatus = "failed"; modalityMessage = "Stopped by user"; }
             response.end(JSON.stringify({ image: responsePayload(), registration: registrationResponsePayload(), connectivity: connectivityResponsePayload(), modalities: modalityResponsePayload() }));
@@ -782,7 +807,7 @@ export function importApi(): Plugin {
         }
         if (request.url === "/api/environment/recheck" && request.method === "POST") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
-          if (process || registrationProcess || modalityProcess || connectivityProcess || nativeConnectivityProcess || qcProcess || modalityStatus === "uploading") {
+          if (process || envelopeProcess || rgbUploading || registrationProcess || modalityProcess || connectivityProcess || nativeConnectivityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading") {
             response.statusCode = 409;
             response.end(JSON.stringify({ message: "Un traitement est déjà en cours" }));
             return;
@@ -820,7 +845,7 @@ export function importApi(): Plugin {
             response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Importez d'abord une RARE de référence", status: "failed" }));
             return;
           }
-          if (process || registrationProcess || modalityProcess || qcProcess || modalityStatus === "uploading" || state.status === "uploading") {
+          if (process || registrationProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || state.status === "uploading") {
             response.statusCode = 409;
             response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Un traitement est déjà en cours" }));
             return;
@@ -917,7 +942,7 @@ export function importApi(): Plugin {
             response.end(JSON.stringify({ ...modalityResponsePayload(), status: "failed", message: "Importez d'abord une RARE" }));
             return;
           }
-          if (modalityProcess || process || registrationProcess || modalityStatus === "uploading") {
+          if (modalityProcess || importingImage() || registrationProcess || modalityStatus === "uploading") {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
             response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Un traitement est déjà en cours" }));
@@ -1022,155 +1047,9 @@ export function importApi(): Plugin {
           });
           return;
         }
-        if (request.url?.startsWith("/api/modalities/") && request.method === "POST") {
-          const pathname = new URL(request.url, "http://localhost").pathname;
-          const exportMatch = pathname.match(
-            /^\/api\/modalities\/([a-zA-Z0-9_-]+)\/export-values$/,
-          );
-          if (exportMatch) {
-            let rawBody = "";
-            for await (const chunk of request) {
-              rawBody += Buffer.from(chunk).toString("utf8");
-              if (rawBody.length > 100_000) break;
-            }
-            if (requestGeneration !== cancellationGeneration || tasks.stopping) {
-              response.statusCode = 409;
-              response.setHeader("Content-Type", "application/json; charset=utf-8");
-              response.end(JSON.stringify({ message: "Stopped by user" }));
-              return;
-            }
-            let regionIds: number[] = [];
-            try {
-              const body = JSON.parse(rawBody) as { regionIds?: unknown };
-              if (Array.isArray(body.regionIds)) {
-                regionIds = [...new Set(body.regionIds
-                  .map(Number)
-                  .filter((value) => Number.isSafeInteger(value) && value > 0))];
-              }
-            } catch {
-              // Invalid JSON is handled as an empty selection below.
-            }
-            if (regionIds.length === 0 || regionIds.length > 1000) {
-              response.statusCode = 400;
-              response.setHeader("Content-Type", "application/json; charset=utf-8");
-              response.end(JSON.stringify({ message: "Sélection de régions invalide" }));
-              return;
-            }
-            const root = modalityRoot();
-            const directory = root ? resolve(root, exportMatch[1]) : null;
-            const input = directory ? resolve(directory, "prepared.nii.gz") : null;
-            const manifestPath = directory ? resolve(directory, "manifest.json") : null;
-            const labels = currentOutput
-              ? resolve(currentOutput, "..", "registration", "allen_labels_in_input_space.nii.gz")
-              : null;
-            if (
-              !directory || !input || !manifestPath || !labels
-              || !existsSync(input) || !existsSync(manifestPath) || !existsSync(labels)
-            ) {
-              response.statusCode = 409;
-              response.setHeader("Content-Type", "application/json; charset=utf-8");
-              response.end(JSON.stringify({ message: "Modalité ou annotations Allen indisponibles" }));
-              return;
-            }
-            const modalityName = String(JSON.parse(readFileSync(manifestPath, "utf8")).name);
-            const result = await new Promise<{ ok: boolean; output: string }>((resolveResult) => {
-              let stdout = "";
-              let stderr = "";
-              const child = spawnTask(
-                python,
-                [
-                  regionStatisticsExportScript,
-                  "--input",
-                  input,
-                  "--labels",
-                  labels,
-                  "--modality-name",
-                  modalityName,
-                  "--region-ids",
-                  regionIds.join(","),
-                ],
-                {
-                  cwd: projectRoot,
-                  env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
-                  windowsHide: true,
-                },
-              );
-              child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-              child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-              child.on("error", (error) => resolveResult({ ok: false, output: error.message }));
-              child.on("close", (code) => resolveResult({
-                ok: code === 0,
-                output: code === 0 ? stdout : stderr.trim() || stdout.trim(),
-              }));
-            });
-            if (!result.ok) {
-              response.statusCode = 422;
-              response.setHeader("Content-Type", "application/json; charset=utf-8");
-              response.end(JSON.stringify({ message: result.output || "Export impossible" }));
-              return;
-            }
-            const safeName = modalityName.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "") || "modalite";
-            response.setHeader("Content-Type", "text/csv; charset=utf-8");
-            response.setHeader("Content-Disposition", `attachment; filename="gamebrain-${safeName}.csv"`);
-            response.end(`\uFEFF${result.output}`);
-            return;
-          }
-        }
-        if (request.url?.startsWith("/api/modalities/") && request.method === "GET") {
-          const pathname = new URL(request.url, "http://localhost").pathname;
-          const statisticsMatch = pathname.match(
-            /^\/api\/modalities\/([a-zA-Z0-9_-]+)\/statistics\/(\d+)$/,
-          );
-          if (statisticsMatch) {
-            const root = modalityRoot();
-            const labels = currentOutput
-              ? resolve(currentOutput, "..", "registration", "allen_labels_in_input_space.nii.gz")
-              : null;
-            const input = root ? resolve(root, statisticsMatch[1], "prepared.nii.gz") : null;
-            if (!root || !labels || !input || !existsSync(labels) || !existsSync(input)) {
-              response.statusCode = 409;
-              response.setHeader("Content-Type", "application/json; charset=utf-8");
-              response.end(JSON.stringify({ message: "Modalité ou annotations Allen indisponibles" }));
-              return;
-            }
-            const result = await new Promise<{ ok: boolean; output: string }>((resolveResult) => {
-              let stdout = "";
-              let stderr = "";
-              const child = spawnTask(
-                python,
-                [
-                  regionStatisticsScript,
-                  "--input",
-                  input,
-                  "--labels",
-                  labels,
-                  "--region-id",
-                  statisticsMatch[2],
-                ],
-                {
-                  cwd: projectRoot,
-                  env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
-                  windowsHide: true,
-                },
-              );
-              child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
-              child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-              child.on("error", (error) => resolveResult({ ok: false, output: error.message }));
-              child.on("close", (code) => resolveResult({
-                ok: code === 0,
-                output: code === 0 ? stdout.trim() : stderr.trim() || stdout.trim(),
-              }));
-            });
-            response.setHeader("Content-Type", "application/json; charset=utf-8");
-            if (!result.ok) {
-              response.statusCode = 422;
-              response.end(JSON.stringify({ message: result.output || "Calcul impossible" }));
-              return;
-            }
-            response.end(result.output);
-            return;
-          }
-        }
+        const measurement = measurements.handle(request, response, publishedRegistration ? currentOutput : null,
+          () => requestGeneration !== cancellationGeneration || tasks.stopping);
+        if (measurement) { await measurement; return; }
         if (request.url?.startsWith("/api/modalities/") && request.method === "DELETE") {
           if (modalityProcess || modalityStatus === "uploading") {
             response.statusCode = 409;
@@ -1194,6 +1073,12 @@ export function importApi(): Plugin {
           if (!target.toLocaleLowerCase().startsWith(`${resolve(root).toLocaleLowerCase()}${sep}`)) {
             response.statusCode = 400;
             response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Chemin invalide" }));
+            return;
+          }
+          if (measurements.inUse(target)) {
+            response.statusCode = 409;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Wait for the measurement or CSV export to finish before removing this modality." }));
             return;
           }
           modalityBinaryCache.delete(target);
@@ -1276,6 +1161,36 @@ export function importApi(): Plugin {
           response.end(JSON.stringify(registrationResponsePayload()));
           return;
         }
+        if (request.url === "/api/allen-registration/native-geometry" && request.method === "GET") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          if (!currentOutput || !publishedRegistration || registrationProcess || viewerManifest()?.import_mode !== "native") {
+            response.statusCode = 409; response.end(JSON.stringify({ message: "Native registration required." })); return;
+          }
+          try {
+            const manifest = JSON.parse(readFileSync(resolve(currentOutput, "..", "registration", "registration_manifest.json"), "utf8"));
+            response.end(JSON.stringify(manifest.native_geometry));
+          } catch { response.statusCode = 500; response.end(JSON.stringify({ message: "Native geometry unavailable." })); }
+          return;
+        }
+        if (request.url === "/api/allen-registration/hemispheres" && request.method === "GET") {
+          response.setHeader("Cache-Control", "no-store");
+          if (!currentOutput || !publishedRegistration || viewerManifest()?.import_mode !== "native" || registrationProcess) {
+            response.statusCode = 409; response.end("Native registration required."); return;
+          }
+          const registration = resolve(currentOutput, "..", "registration");
+          if (!await ensureNativeHemispheres(registration)) {
+            if (hemisphereError === "Hemisphere projection stopped.") {
+              response.statusCode = 409; response.end("Hemisphere projection stopped. Refresh to retry."); return;
+            }
+            response.statusCode = hemisphereError ? 500 : 503;
+            if (hemisphereError) console.error("Native hemisphere projection:", hemisphereError);
+            response.end(hemisphereError ? "Hemisphere projection failed. Check the server log." : "Hemisphere projection unavailable. Retry after the current task finishes."); return;
+          }
+          response.setHeader("Content-Type", "application/octet-stream");
+          response.end(readFileSync(resolve(registration, "native-web", "native-hemispheres.bin")));
+          return;
+        }
         if (request.url === "/api/connectivity/status" && request.method === "GET") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.end(JSON.stringify(connectivityResponsePayload()));
@@ -1303,7 +1218,7 @@ export function importApi(): Plugin {
         }
         if (request.url === "/api/session" && request.method === "DELETE") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
-          if (process || registrationProcess || connectivityProcess || nativeConnectivityProcess || modalityProcess || qcProcess || modalityStatus === "uploading") {
+          if (importingImage() || registrationProcess || connectivityProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || nativeRegionsBusy() || measurements.inUse()) {
             response.statusCode = 409;
             response.end(JSON.stringify({
               ok: false,
@@ -1318,10 +1233,11 @@ export function importApi(): Plugin {
             response.end(JSON.stringify({ ok: false, message: "Chemin de réinitialisation invalide" }));
             return;
           }
-          modalityBinaryCache.clear();
-          await stopNativeRegionWorker();
-          invalidateConnectivityLibrary(connectivityRoot);
+          maintenanceMessage = "Data removal in progress. Please retry.";
           try {
+            await stopNativeRegionWorker();
+            modalityBinaryCache.clear();
+            invalidateConnectivityLibrary(connectivityRoot);
             for (const path of safeRoots) clearDirectory(path);
           } catch (error) {
             response.statusCode = 500;
@@ -1332,9 +1248,10 @@ export function importApi(): Plugin {
                 : "Impossible de supprimer toutes les données",
             }));
             return;
-          }
+          } finally { maintenanceMessage = ""; }
           currentOutput = null;
           currentConnectivityOutput = null;
+          clearSubjectResults();
           state = {
             status: "idle",
             startedAt: null,
@@ -1342,13 +1259,6 @@ export function importApi(): Plugin {
             message: "Sélectionnez une image NIfTI",
             logTail: [],
             fileName: null,
-          };
-          registrationState = {
-            status: "idle",
-            startedAt: null,
-            finishedAt: null,
-            message: "Le recalage Allen n'a pas encore été lancé",
-            logTail: [],
           };
           connectivityState = {
             status: "idle",
@@ -1359,11 +1269,6 @@ export function importApi(): Plugin {
             experimentId: null,
             metadata: null,
           };
-          nativeConnectivityState = {
-            status: "idle",
-            message: "Projetez la carte dans l'image importée",
-            logTail: [],
-          };
           response.end(JSON.stringify({ ok: true, message: "Session entièrement réinitialisée" }));
           return;
         }
@@ -1372,7 +1277,7 @@ export function importApi(): Plugin {
           const results = downloadedExperiments(connectivityRoot).map((entry) => ({
             ...entry,
             metadata: entry.metadata ?? (entry.id === connectivityState.experimentId ? connectivityState.metadata : null),
-            nativeAvailable: Boolean(currentOutput && existsSync(resolve(
+            nativeAvailable: Boolean(currentOutput && publishedRegistration && existsSync(resolve(
               currentOutput, "..", "registration", "native-connectivity", String(entry.id), "web", "manifest.json",
             ))),
           }));
@@ -1508,18 +1413,9 @@ export function importApi(): Plugin {
           }
           const missing = [python, connectivityScript].find((path) => !existsSync(path));
           if (missing) {
-            connectivityState = {
-              status: "failed",
-              startedAt: null,
-              finishedAt: new Date().toISOString(),
-              message: missingFileMessage(missing),
-              logTail: [],
-              experimentId,
-              metadata: null,
-            };
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify(connectivityResponsePayload()));
+            response.end(JSON.stringify({ ...connectivityResponsePayload(), message: missingFileMessage(missing) }));
             return;
           }
           connectivityState = {
@@ -1547,24 +1443,25 @@ export function importApi(): Plugin {
           currentConnectivityOutput = null;
           connectivityStopReason = null;
           invalidateConnectivityLibrary(connectivityRoot, experimentId);
-          mkdirSync(output, { recursive: true });
-          connectivityProcess = spawnTask(
-            python,
-            [
-              connectivityScript,
-              "--experiment-id",
-              String(experimentId),
-              "--resolution",
-              String(CONNECTIVITY_RESOLUTION_UM),
-              "--output",
-              output,
-            ],
-            {
+          try {
+            mkdirSync(output, { recursive: true });
+            for (const file of ["manifest.json", "manifest.pending.json"]) rmSync(resolve(output, "web", file), { force: true });
+            connectivityProcess = spawnTask(python, [
+              connectivityScript, "--experiment-id", String(experimentId), "--resolution", String(CONNECTIVITY_RESOLUTION_UM),
+              "--output", output, "--defer-publication",
+            ], {
               cwd: projectRoot,
               env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
               windowsHide: true,
-            },
-          );
+            });
+          } catch (error) {
+            connectivityState = { ...connectivityState, status: "failed", finishedAt: new Date().toISOString(),
+              message: error instanceof Error ? error.message : "Could not start experiment preparation." };
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify(connectivityResponsePayload()));
+            return;
+          }
           connectivityProcess.stdout.on("data", pushConnectivityLog);
           connectivityProgress.reset();
           connectivityProcess.stdout.on("data", (chunk: Buffer) => {
@@ -1589,28 +1486,25 @@ export function importApi(): Plugin {
               activeProcess.kill();
             },
           });
-          connectivityProcess.on("error", (error) => {
-            invalidateConnectivityLibrary(connectivityRoot, experimentId);
-            connectivityWatchdog?.stop();
-            connectivityWatchdog = null;
-            connectivityState = {
-              ...connectivityState,
-              status: "failed",
-              finishedAt: new Date().toISOString(),
-              message: error.message,
-            };
-            connectivityProcess = null;
-          });
-          connectivityProcess.on("close", (code) => {
+          let launchError = "";
+          activeProcess.once("error", (error) => { launchError = error.message; });
+          activeProcess.once("close", (code) => {
+            if (connectivityProcess !== activeProcess) return;
             invalidateConnectivityLibrary(connectivityRoot, experimentId);
             connectivityWatchdog?.stop();
             connectivityWatchdog = null;
             const webOutput = resolve(output, "web");
-            const manifest = resolve(webOutput, "manifest.json");
-            const stopReason = connectivityStopReason;
+            let failure = connectivityStopReason || launchError;
             connectivityStopReason = null;
-            const succeeded = stopReason === null && code === 0 && existsSync(manifest);
-            if (succeeded) currentConnectivityOutput = webOutput;
+            if (!failure && code === 0 && !serverClosing && requestGeneration === cancellationGeneration) {
+              try {
+                publishExperiment(connectivityRoot, experimentId);
+                currentConnectivityOutput = webOutput;
+              } catch (error) {
+                failure = error instanceof Error ? error.message : "Could not publish the experiment.";
+              }
+            }
+            const succeeded = currentConnectivityOutput === webOutput;
             const lastLogLine = connectivityState.logTail[connectivityState.logTail.length - 1];
             connectivityState = {
               ...connectivityState,
@@ -1618,7 +1512,7 @@ export function importApi(): Plugin {
               finishedAt: new Date().toISOString(),
               message: succeeded
                 ? `Expérience Allen ${experimentId} prête`
-                : stopReason || lastLogLine || `Le chargement s'est arrêté avec le code ${code ?? "inconnu"}`,
+                : failure || lastLogLine || `Le chargement s'est arrêté avec le code ${code ?? "inconnu"}`,
             };
             connectivityProcess = null;
           });
@@ -1629,12 +1523,17 @@ export function importApi(): Plugin {
         }
         if (request.url === "/api/connectivity/native/start" && request.method === "POST") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
+          if (importingImage() || registrationProcess) {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ ...connectivityResponsePayload(), nativeMessage: "Wait for image import or registration to finish before projecting connectivity." }));
+            return;
+          }
           if (nativeConnectivityProcess) {
             response.statusCode = 409;
             response.end(JSON.stringify(connectivityResponsePayload()));
             return;
           }
-          if (!currentOutput || !connectivityState.experimentId || !currentConnectivityOutput) {
+          if (!currentOutput || !publishedRegistration || !connectivityState.experimentId || !currentConnectivityOutput) {
             response.statusCode = 400;
             response.end(JSON.stringify({ ...connectivityResponsePayload(), nativeMessage: "Importez et recalez une image, puis chargez une expérience" }));
             return;
@@ -1650,7 +1549,7 @@ export function importApi(): Plugin {
             return;
           }
           nativeConnectivityState = { status: "running", message: "Projection de la connectivité vers l'image", logTail: [] };
-          nativeConnectivityProcess = spawnTask(python, [
+          const child = spawnTask(python, [
             nativeConnectivityScript,
             "--registration", registration,
             "--connectivity", resolve(currentConnectivityOutput, ".."),
@@ -1660,7 +1559,9 @@ export function importApi(): Plugin {
             env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
             windowsHide: true,
           });
+          nativeConnectivityProcess = child;
           const pushNativeLog = (chunk: Buffer) => {
+            if (nativeConnectivityProcess !== child) return;
             const lines = chunk.toString("utf8").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("[PROGRESS]"));
             nativeConnectivityState.logTail = [...nativeConnectivityState.logTail, ...lines].slice(-10);
           };
@@ -1669,10 +1570,12 @@ export function importApi(): Plugin {
           nativeConnectivityProcess.stdout.on("data", (chunk: Buffer) => nativeProgress.push(chunk));
           nativeConnectivityProcess.stderr.on("data", pushNativeLog);
           nativeConnectivityProcess.on("error", (error) => {
+            if (nativeConnectivityProcess !== child) return;
             nativeConnectivityState = { status: "failed", message: error.message, logTail: nativeConnectivityState.logTail };
             nativeConnectivityProcess = null;
           });
           nativeConnectivityProcess.on("close", (code) => {
+            if (nativeConnectivityProcess !== child) return;
             const succeeded = code === 0 && existsSync(resolve(output, "web", "manifest.json"));
             nativeConnectivityState = {
               status: succeeded ? "completed" : "failed",
@@ -1692,44 +1595,33 @@ export function importApi(): Plugin {
             response.end(JSON.stringify({ ...registrationResponsePayload(), status: "failed", message: "Importez d'abord une image" }));
             return;
           }
-          if (process || registrationProcess || qcProcess || modalityProcess || modalityStatus === "uploading") {
+          if (importingImage() || registrationProcess || nativeConnectivityProcess || qcProcess || hemisphereProcess || modalityProcess || modalityStatus === "uploading" || nativeRegionsBusy() || measurements.inUse(resolve(currentOutput, ".."))) {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
             response.end(JSON.stringify({ ...registrationResponsePayload(), message: "Un traitement est déjà en cours" }));
             return;
           }
           const job = resolve(currentOutput, "..");
-          const brain = resolve(job, "extraction", "brain_extracted.nii.gz");
+          const nativeFA = viewerManifest()?.import_mode === "native";
+          if (nativeFA && viewerManifest()?.native?.image_kind === "rgb" && !viewerManifest()?.native?.fa) {
+            response.statusCode = 409;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...registrationResponsePayload(), message: "Allen registration requires a scalar reference (FA). RGB-derived intensity is display-only." }));
+            return;
+          }
+          const brain = nativeFA ? currentRareInput() ?? "" : resolve(job, "extraction", "brain_extracted.nii.gz");
           const output = resolve(job, "registration");
-          const interruptionMarker = resolve(output, ".gamebrain-running.json");
+          const interruptionMarker = registrationMarker(output);
           const existingLabels = resolve(output, "allen_labels_in_input_space.nii.gz");
-          const exportOnly = reusableRegistration(output) && !existsSync(resolve(output, "native-web", "manifest.json"));
+          const exportOnly = !nativeFA && canExportLabelsOnly(output);
           const missing = [python, exportOnly ? nativeLabelsScript : registrationScript, exportOnly ? existingLabels : brain]
             .find((path) => !existsSync(path));
           if (missing) {
-            registrationState = {
-              ...registrationState,
-              status: "failed",
-              finishedAt: new Date().toISOString(),
-              message: missingFileMessage(missing),
-            };
             response.statusCode = 500;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify(registrationResponsePayload()));
+            response.end(JSON.stringify({ ...registrationResponsePayload(), message: missingFileMessage(missing) }));
             return;
           }
-          registrationState = {
-            status: "running",
-            startedAt: new Date().toISOString(),
-            finishedAt: null,
-            message: exportOnly ? "Préparation des régions recalées" : "Recalage complet de la souris vers Allen",
-            logTail: [exportOnly ? "Conversion des labels natifs" : "Préparation du recalage SyN complet"],
-          };
-          mkdirSync(output, { recursive: true });
-          writeFileSync(interruptionMarker, JSON.stringify({
-            startedAt: registrationState.startedAt,
-            mode: exportOnly ? "native-labels" : "registration",
-          }), "utf8");
           const command = exportOnly
             ? [
                 nativeLabelsScript,
@@ -1745,61 +1637,242 @@ export function importApi(): Plugin {
                 "--output",
                 output,
                 "--brain-extracted",
+                ...(nativeFA ? ["--fa"] : []),
                 "--force",
               ];
-          registrationProcess = spawnTask(
-            python,
-            command,
-            {
-              cwd: projectRoot,
-              env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
-              windowsHide: true,
-            },
-          );
-          registrationProcess.stdout.on("data", pushRegistrationLog);
+          maintenanceMessage = "Preparing registration. Please retry.";
+          try {
+            if (nativeRegionWorker) await stopNativeRegionWorker();
+            if (serverClosing || requestGeneration !== cancellationGeneration) throw new Error("Registration interrupted");
+            const startedAt = new Date().toISOString();
+            mkdirSync(output, { recursive: true });
+            writeFileSync(interruptionMarker, JSON.stringify({ startedAt, mode: exportOnly ? "native-labels" : "registration" }), "utf8");
+            publishedRegistration = null;
+            qcReadyKey = "";
+            if (!exportOnly) nativeConnectivityState = { status: "idle", message: "Projetez la carte dans l'image importée", logTail: [] };
+            invalidateRegistrationResults(output, exportOnly);
+            registrationState = {
+              status: "running", startedAt, finishedAt: null,
+              message: nativeFA ? "Experimental FA registration: affine + SyN (mutual information)" : exportOnly ? "Préparation des régions recalées" : "Recalage complet de la souris vers Allen",
+              logTail: [exportOnly ? "Conversion des labels natifs" : "Préparation du recalage SyN complet"],
+            };
+            registrationProcess = spawnTask(python, command, {
+              cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "Could not start registration";
+            if (!publishedRegistration) registrationState = { ...registrationState, status: "failed", message, finishedAt: new Date().toISOString() };
+            response.statusCode = 500;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...registrationResponsePayload(), message }));
+            return;
+          } finally { maintenanceMessage = ""; }
+          const child = registrationProcess;
+          child.stdout.on("data", pushRegistrationLog);
           registrationProgress.reset();
-          registrationProcess.stdout.on("data", (chunk: Buffer) => registrationProgress.push(chunk));
-          registrationProcess.stderr.on("data", pushRegistrationLog);
-          registrationProcess.on("error", (error) => {
-            rmSync(interruptionMarker, { force: true });
+          child.stdout.on("data", (chunk: Buffer) => registrationProgress.push(chunk));
+          child.stderr.on("data", pushRegistrationLog);
+          let launchError = "";
+          child.once("error", (error) => { launchError = error.message; });
+          child.once("close", (code) => {
+            if (registrationProcess !== child) return;
+            let message = launchError || registrationState.logTail.at(-1);
+            if (!launchError && code === 0 && !serverClosing && requestGeneration === cancellationGeneration) {
+              try {
+                const result = readRegistrationResult(output);
+                if (!result) throw new Error("Registration finished without complete annotations. Run registration again.");
+                rmSync(interruptionMarker);
+                publishedRegistration = result;
+              } catch (error) {
+                message = error instanceof Error ? error.message : "Could not publish registration results";
+              }
+            }
             registrationState = {
               ...registrationState,
-              status: "failed",
+              status: publishedRegistration ? "completed" : "failed",
               finishedAt: new Date().toISOString(),
-              message: error.message,
-            };
-            registrationProcess = null;
-          });
-          registrationProcess.on("close", (code) => {
-            rmSync(interruptionMarker, { force: true });
-            const manifest = resolve(output, "registration_manifest.json");
-            const nativeManifest = resolve(output, "native-web", "manifest.json");
-            const succeeded = code === 0 && existsSync(manifest) && existsSync(nativeManifest);
-            const lastLogLine = registrationState.logTail[registrationState.logTail.length - 1];
-            registrationState = {
-              ...registrationState,
-              status: succeeded ? "completed" : "failed",
-              finishedAt: new Date().toISOString(),
-              message: succeeded
+              message: publishedRegistration
                 ? "Recalage Allen terminé"
-                : lastLogLine || `Le recalage s'est arrêté avec le code ${code ?? "inconnu"}`,
+                : message || `Le recalage s'est arrêté avec le code ${code ?? "inconnu"}`,
             };
             registrationProcess = null;
-            if (succeeded) warmCurrentNativeRegionWorker();
+            if (publishedRegistration) warmCurrentNativeRegionWorker();
           });
           response.statusCode = 202;
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.end(JSON.stringify(registrationResponsePayload()));
           return;
         }
+        if (request.url === "/api/import/rgb/status" && request.method === "GET") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          let rgb = null;
+          try { if (currentOutput) rgb = JSON.parse(readFileSync(resolve(currentOutput, "native-rgb.json"), "utf8")); } catch { /* No RGB attached. */ }
+          response.end(JSON.stringify({ rgb }));
+          return;
+        }
+        if (request.url === "/api/import/tractograms" && request.method === "GET") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          const root = currentOutput && resolve(currentOutput, "native-tractograms");
+          const results = root && existsSync(root) ? readdirSync(root, { withFileTypes: true }).flatMap((entry) => {
+            if (!entry.isDirectory() || !/^\d+$/.test(entry.name)) return [];
+            try {
+              const metadata = JSON.parse(readFileSync(resolve(root, entry.name, "manifest.json"), "utf8"));
+              return metadata.id === entry.name ? [metadata] : [];
+            } catch { return []; }
+          }) : [];
+          response.end(JSON.stringify({ results }));
+          return;
+        }
+        const tractAsset = request.url && new URL(request.url, "http://localhost").pathname.match(/^\/api\/import\/tractograms\/(\d+)\/(positions|offsets)\.bin$/);
+        if (tractAsset && request.method === "GET") {
+          if (!currentOutput || !existsSync(resolve(currentOutput, "native-tractograms", tractAsset[1], "manifest.json"))) {
+            response.statusCode = 404; response.end("Tractogram unavailable."); return;
+          }
+          try {
+            response.setHeader("Content-Type", "application/octet-stream");
+            response.setHeader("Cache-Control", "no-store");
+            response.end(readFileSync(resolve(currentOutput, "native-tractograms", tractAsset[1], tractAsset[2] + ".bin")));
+          } catch { response.statusCode = 404; response.end("Tractogram unavailable."); }
+          return;
+        }
+        if ((request.url === "/api/import/rgb" || request.url === "/api/import/tractograms" || request.url === "/api/import/fa") && request.method === "POST") {
+          const tractogram = request.url === "/api/import/tractograms";
+          const fa = request.url === "/api/import/fa";
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          if (!currentOutput || viewerManifest()?.import_mode !== "native" || importingImage() || registrationProcess) {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ message: "A native reference is required and must not be processing." }));
+            return;
+          }
+          if (fa && (viewerManifest()?.native?.image_kind !== "rgb" || viewerManifest()?.native?.fa || publishedRegistration)) {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ message: "A scalar reference is already available. FA can be added to an RGB-only reference." }));
+            return;
+          }
+          const size = Number(request.headers["content-length"]);
+          let fileName = "";
+          try { fileName = basename(decodeURIComponent(String(request.headers["x-file-name"] ?? ""))); } catch { /* Rejected below. */ }
+          if (!(tractogram ? /\.trk$/i : /\.nii(?:\.gz)?$/i).test(fileName) || !Number.isSafeInteger(size) || size <= 0 || size > 1_000_000_000) {
+            response.statusCode = 400;
+            response.end(JSON.stringify({ message: tractogram ? "Select a TrackVis .trk file under 1 GB." : "Select a NIfTI image under 1 GB." }));
+            return;
+          }
+          const web = currentOutput;
+          const bundle = resolve(web, tractogram ? "native-tractograms" : fa ? "native-fa" : "native-rgb", String(Date.now()));
+          try {
+            mkdirSync(bundle, { recursive: true });
+            const input = resolve(bundle, fileName.replace(/[^a-zA-Z0-9_.-]/g, "_"));
+            const destination = createWriteStream(input, { flags: "wx" });
+            rgbUploading = true;
+            const stopped = watchUpload(request, destination, input, () => {
+              rgbUploading = false;
+              if (!response.writableEnded && !response.destroyed) { response.statusCode = 409; response.end(JSON.stringify({ message: "Stopped by user" })); }
+            });
+            await new Promise<void>((done, fail) => {
+              destination.once("finish", done);
+              destination.once("error", fail);
+              destination.once("close", done);
+              request.pipe(destination);
+            });
+            if (stopped()) return;
+            if (requestGeneration !== cancellationGeneration || tasks.stopping) throw new Error("Stopped by user");
+            const child = spawnTask(python, [
+              resolve(projectRoot, "registration", "src", tractogram ? "prepare_native_tractogram.py" : fa ? "prepare_native_fa.py" : "prepare_native_rgb.py"),
+              "--input", input, "--web", web, "--output", bundle,
+            ], { cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
+            envelopeProcess = child;
+            child.stdout.resume();
+            child.stderr.setEncoding("utf8");
+            let diagnostic = "", launchError = "";
+            child.stderr.on("data", (text: string) => { diagnostic = (diagnostic + text).slice(-2000); });
+            child.once("error", (error) => { launchError = error.message; });
+            const code = await new Promise<number | null>((done) => child.once("close", done));
+            if (code !== 0 || launchError || requestGeneration !== cancellationGeneration) throw new Error(launchError || diagnostic.trim() || "Data import interrupted.");
+            const metadata = readFileSync(resolve(bundle, tractogram || fa ? "manifest.pending.json" : "manifest.json"));
+            if (tractogram) renameSync(resolve(bundle, "manifest.pending.json"), resolve(bundle, "manifest.json"));
+            else if (fa) {
+              const attachment = JSON.parse(metadata.toString("utf8"));
+              const manifest = viewerManifest();
+              manifest.native.fa = attachment;
+              manifest.native.window = attachment.window;
+              manifest.native.range = attachment.range;
+              for (const file of ["signal-envelope.glb", "signal-envelope-mask.bin", "signal-envelope.json"]) rmSync(resolve(web, file), { force: true });
+              const pending = resolve(web, "manifest.json.part");
+              writeFileSync(pending, JSON.stringify(manifest));
+              renameSync(pending, resolve(web, "manifest.json"));
+              response.end(JSON.stringify({ image: responsePayload() }));
+              return;
+            }
+            else {
+              const pointer = resolve(web, "native-rgb.json.part");
+              writeFileSync(pointer, metadata);
+              renameSync(pointer, resolve(web, "native-rgb.json"));
+            }
+            response.end(metadata);
+          } catch (error) {
+            if (!response.writableEnded && !response.destroyed) {
+              response.statusCode = 422;
+              response.end(JSON.stringify({ message: error instanceof Error ? error.message : "Data import failed." }));
+            }
+          } finally { rgbUploading = false; envelopeProcess = null; }
+          return;
+        }
+        if (request.url === "/api/import/envelope" && request.method === "POST") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          if (!currentOutput || viewerManifest()?.import_mode !== "native") {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ message: "Import a native scalar image first." }));
+            return;
+          }
+          if (importingImage() || registrationProcess) {
+            response.statusCode = 409;
+            response.end(JSON.stringify({ message: "An image task is already running." }));
+            return;
+          }
+          const web = currentOutput;
+          const metadata = resolve(web, "signal-envelope.json");
+          try {
+            let currentEnvelope = false;
+            try { currentEnvelope = JSON.parse(readFileSync(metadata, "utf8")).method === "signal-envelope-v2"; } catch { /* Regenerate older or incomplete envelopes. */ }
+            if (!currentEnvelope || !existsSync(resolve(web, "signal-envelope.glb")) || !existsSync(resolve(web, "signal-envelope-mask.bin"))) {
+              const child = spawnTask(python, [
+                resolve(projectRoot, "registration", "src", "create_native_envelope.py"), "--web", web,
+              ], { cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
+              envelopeProcess = child;
+              child.stdout.resume();
+              child.stderr.setEncoding("utf8");
+              let diagnostic = "";
+              child.stderr.on("data", (text: string) => { diagnostic = (diagnostic + text).slice(-2000); });
+              let launchError = "";
+              child.once("error", (error) => { launchError = error.message; });
+              const code = await new Promise<number | null>((done) => child.once("close", done));
+              if (code !== 0 || launchError) throw new Error(launchError || diagnostic.trim() || "Envelope creation interrupted.");
+              if (serverClosing || requestGeneration !== cancellationGeneration) throw new Error("Stopped by user");
+            }
+            response.end(readFileSync(metadata));
+          } catch (error) {
+            response.statusCode = 422;
+            response.end(JSON.stringify({ message: error instanceof Error ? error.message : "Could not create signal envelope." }));
+          } finally { envelopeProcess = null; }
+          return;
+        }
         if (request.url === "/api/import/start" && request.method === "POST") {
-          if (process || registrationProcess || modalityProcess || qcProcess || modalityStatus === "uploading" || state.status === "uploading") {
+          if (importingImage() || registrationProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading") {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify(responsePayload()));
+            response.end(JSON.stringify({ ...responsePayload(), message: "Wait for the current image task to finish before replacing the image." }));
             return;
           }
           const encodedName = request.headers["x-file-name"];
+          const importMode = request.headers["x-import-mode"];
+          if (importMode !== undefined && importMode !== "native" && importMode !== "allen" && importMode !== "rgb") {
+            response.statusCode = 400;
+            response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...responsePayload(), message: "Invalid import mode." }));
+            return;
+          }
           const requestedName = typeof encodedName === "string" ? decodeURIComponent(encodedName) : "";
           const fileName = basename(requestedName);
           const lowerName = fileName.toLocaleLowerCase();
@@ -1833,7 +1906,7 @@ export function importApi(): Plugin {
           request.pipe(destination);
           destination.on("finish", () => {
             if (uploadStopped()) return;
-            start(input, output, fileName, previousFileName);
+            start(input, output, fileName, previousFileName, importMode === "native" || importMode === "rgb");
             response.statusCode = state.status === "failed" ? 500 : 202;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
             response.end(JSON.stringify(responsePayload()));
@@ -1849,10 +1922,10 @@ export function importApi(): Plugin {
           return;
         }
         if (request.url === "/api/import/current" && request.method === "DELETE") {
-          if (process || registrationProcess || modalityProcess || qcProcess || modalityStatus === "uploading" || state.status === "uploading" || state.status === "running") {
+          if (importingImage() || registrationProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || nativeRegionsBusy() || (currentOutput && measurements.inUse(resolve(currentOutput, "..")))) {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify({ ...responsePayload(), message: "Une extraction est en cours" }));
+            response.end(JSON.stringify({ ...responsePayload(), message: "Wait for the current image task to finish before removing the image." }));
             return;
           }
           if (currentOutput) {
@@ -1864,13 +1937,19 @@ export function importApi(): Plugin {
               response.end(JSON.stringify({ ...responsePayload(), message: "Chemin d'import invalide" }));
               return;
             }
-            rmSync(job, { recursive: true, force: true });
+            maintenanceMessage = "Data removal in progress. Please retry.";
+            try {
+              await stopNativeRegionWorker();
+              rmSync(job, { recursive: true, force: true });
+            } catch (error) {
+              response.statusCode = 500;
+              response.setHeader("Content-Type", "application/json; charset=utf-8");
+              response.end(JSON.stringify({ ...responsePayload(), message: error instanceof Error ? error.message : "Could not remove the image." }));
+              return;
+            } finally { maintenanceMessage = ""; }
           }
-          modalityBinaryCache.clear();
           currentOutput = null;
-          nativeRegionWorker?.kill();
-          nativeRegionWorker = null;
-          nativeRegionWorkerKey = "";
+          clearSubjectResults();
           state = {
             status: "idle",
             startedAt: null,
@@ -1879,20 +1958,13 @@ export function importApi(): Plugin {
             logTail: [],
             fileName: null,
           };
-          registrationState = {
-            status: "idle",
-            startedAt: null,
-            finishedAt: null,
-            message: "Le recalage Allen n'a pas encore été lancé",
-            logTail: [],
-          };
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.end(JSON.stringify(responsePayload()));
           return;
         }
         if (request.url?.startsWith("/api/allen-registration/qc/") && request.method === "GET") {
           const asset = new URL(request.url, "http://localhost").pathname.slice("/api/allen-registration/qc/".length);
-          if (!currentOutput || !/^(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.webp$/.test(asset)) {
+          if (!currentOutput || !publishedRegistration || !/^(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.webp$/.test(asset)) {
             response.statusCode = 404;
             response.end("QC indisponible");
             return;
@@ -1943,7 +2015,7 @@ export function importApi(): Plugin {
           return;
         }
         if (request.url?.startsWith("/api/allen-registration/viewer/") && request.method === "GET") {
-          if (!currentOutput) {
+          if (!currentOutput || !publishedRegistration) {
             response.statusCode = 404;
             response.end("Annotations indisponibles");
             return;
@@ -1951,15 +2023,19 @@ export function importApi(): Plugin {
           const pathname = new URL(request.url, "http://localhost").pathname;
           const asset = pathname.slice("/api/allen-registration/viewer/".length);
           const valid = /^(?:masks|outlines)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.(?:png|webp)$/.test(asset)
+            || /^native-(?:labels|template|affine)\.bin$/.test(asset)
             || /^(?:detailed-masks|detailed-outlines)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.(?:png|webp)$/.test(asset)
-            || /^(?:regions|detailed-regions)\/\d+\.glb$/.test(asset);
+            || /^(?:regions|detailed-regions)\/\d+(?:-(?:left|right))?\.glb$/.test(asset);
           const path = resolve(currentOutput, "..", "registration", "native-web", asset);
-          const detailedRegion = asset.match(/^detailed-regions\/(\d+)\.glb$/);
+          const detailedRegion = asset.match(/^detailed-regions\/(\d+)(?:-(left|right))?\.glb$/);
+          if (detailedRegion?.[2] && !await ensureNativeHemispheres(resolve(currentOutput, "..", "registration"))) {
+            response.statusCode = 503; response.end("Hemisphere projection unavailable."); return;
+          }
           if (valid && detailedRegion && !existsSync(path)) {
             const labels = resolve(currentOutput, "..", "registration", "allen_labels_in_input_space.nii.gz");
             const volumeCache = resolve(currentOutput, "..", "registration", "native-web", "detailed-labels.npy");
             if (existsSync(labels) && existsSync(volumeCache) && existsSync(nativeRegionWorkerScript)) {
-              await ensureNativeRegionMesh(labels, volumeCache, detailedRegion[1], path);
+              await ensureNativeRegionMesh(labels, volumeCache, detailedRegion[1] + (detailedRegion[2] ? ':' + detailedRegion[2] : ''), path);
             }
           }
           if (!valid || !existsSync(path)) {
@@ -1969,7 +2045,7 @@ export function importApi(): Plugin {
           }
           response.setHeader(
             "Content-Type",
-            asset.endsWith(".glb")
+            asset.endsWith(".bin") ? "application/octet-stream" : asset.endsWith(".glb")
               ? "model/gltf-binary"
               : asset.endsWith(".png")
                 ? "image/png"
@@ -1987,14 +2063,26 @@ export function importApi(): Plugin {
           }
           const pathname = new URL(request.url, "http://localhost").pathname;
           const asset = pathname.slice("/api/import/viewer/".length);
-          const valid = asset === "subject.glb" || /^(?:slices(?:-3d)?|mask-outline)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.webp$/.test(asset);
-          const path = resolve(currentOutput, asset);
+          if (asset === "native-rgb.bin") {
+            try {
+              const metadata = JSON.parse(readFileSync(resolve(currentOutput, "native-rgb.json"), "utf8"));
+              if (!/^native-rgb\/\d+\/volume\.bin$/.test(metadata.path)) throw new Error("Invalid RGB path.");
+              response.setHeader("Content-Type", "application/octet-stream");
+              response.setHeader("Cache-Control", "no-store");
+              response.end(readFileSync(resolve(currentOutput, metadata.path)));
+            } catch { response.statusCode = 404; response.end("RGB unavailable."); }
+            return;
+          }
+          const valid = asset === "subject.glb" || asset === "native-volume.bin" || asset === "signal-envelope.glb" || asset === "signal-envelope-mask.bin" || /^(?:slices(?:-3d)?|mask-outline)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.webp$/.test(asset);
+          const faPath = asset === "native-volume.bin" ? viewerManifest()?.native?.fa?.path : undefined;
+          if (faPath && !/^native-fa\/\d+\/volume\.bin$/.test(faPath)) { response.statusCode = 404; response.end("FA unavailable."); return; }
+          const path = resolve(currentOutput, faPath ?? asset);
           if (!valid || !existsSync(path)) {
             response.statusCode = 404;
             response.end("Ressource indisponible");
             return;
           }
-          response.setHeader("Content-Type", asset.endsWith(".glb") ? "model/gltf-binary" : "image/webp");
+          response.setHeader("Content-Type", asset.endsWith(".glb") ? "model/gltf-binary" : asset.endsWith(".bin") ? "application/octet-stream" : "image/webp");
           response.setHeader("Cache-Control", "no-store");
           response.end(readFileSync(path));
           return;
@@ -2014,8 +2102,10 @@ export function importApi(): Plugin {
             /^overlays\/(projection|injection)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.(?:webp|png)$/.test(asset) ||
             /^point-clouds\/(projection|injection)\.bin$/.test(asset) ||
             /^volumes\/(projection|injection)\.bin$/.test(asset);
-          const path = resolve(connectivityRoot, String(experimentId), "web", asset);
-          if (!valid || !existsSync(path)) {
+          const web = resolve(connectivityRoot, String(experimentId), "web");
+          const path = resolve(web, asset);
+          if (!valid || !existsSync(path) || !(web === currentConnectivityOutput
+            ? existsSync(resolve(web, "manifest.json")) : readyExperiment(connectivityRoot, experimentId))) {
             response.statusCode = 404;
             response.end("Carte de connectivité indisponible");
             return;
@@ -2032,7 +2122,7 @@ export function importApi(): Plugin {
           const url = new URL(request.url, "http://localhost");
           const experimentId = url.searchParams.has("experiment")
             ? Number(url.searchParams.get("experiment")) : connectivityState.experimentId;
-          if (!currentOutput || !experimentId || !Number.isSafeInteger(experimentId) || experimentId <= 0) {
+          if (!currentOutput || !publishedRegistration || !experimentId || !Number.isSafeInteger(experimentId) || experimentId <= 0) {
             response.statusCode = 404;
             response.end("Connectivité native indisponible");
             return;
@@ -2041,8 +2131,9 @@ export function importApi(): Plugin {
           const asset = pathname.slice("/api/connectivity/native-viewer/".length);
           const valid = /^overlays\/(projection|injection)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.(?:webp|png)$/.test(asset)
             || /^volumes\/(projection|injection)\.bin$/.test(asset);
-          const path = resolve(currentOutput, "..", "registration", "native-connectivity", String(experimentId), "web", asset);
-          if (!valid || !existsSync(path)) {
+          const output = resolve(currentOutput, "..", "registration", "native-connectivity", String(experimentId), "web");
+          const path = resolve(output, asset);
+          if (!valid || !existsSync(resolve(output, "manifest.json")) || !existsSync(path)) {
             response.statusCode = 404;
             response.end("Connectivité native indisponible");
             return;

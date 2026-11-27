@@ -6,7 +6,7 @@ import { compiledModule } from "./render-module.mjs";
 
 const { default: SliceComparison } = await import(compiledModule(new URL("../src/SliceComparison.tsx", import.meta.url)));
 const { default: InteractiveSlice } = await import(compiledModule(new URL("../src/InteractiveSlice.tsx", import.meta.url)));
-const { SliceToolbar } = await import(compiledModule(new URL("../src/SliceToolbar.tsx", import.meta.url)));
+const { ConnectivityReadout, SliceToolbar } = await import(compiledModule(new URL("../src/SliceToolbar.tsx", import.meta.url)));
 const { consumeSliceZoomWheel, stepSliceZoom } = await import(compiledModule(new URL("../src/SliceViewport.tsx", import.meta.url)));
 const { anchorSliceZoom, brainBounds, frameBrain } = await import(compiledModule(new URL("../src/sliceFraming.ts", import.meta.url)));
 const { atlasSliceHemisphere, previewSelectionHemisphere, regionSelectionKey, selectionHemisphere, shouldReleaseRegionSelection, updateRegionSelection } = await import(compiledModule(new URL("../src/regionSelection.ts", import.meta.url)));
@@ -14,6 +14,25 @@ const { atlasPointHemisphere, atlasHemispherePlane } = await import(compiledModu
 const { ATLAS_VOLUME_CENTER_MM, MESH_CENTER_MM } = await import(compiledModule(new URL("../src/atlas.ts", import.meta.url)));
 import { Vector3 } from "three";
 const { buildRegionHighlights, withHoverHighlight } = await import(compiledModule(new URL("../src/regionHighlights.ts", import.meta.url)));
+
+test("hovered and pinned voxel readouts show approximate Allen density, not encoded strength", () => {
+  const render = (projection, injection, threshold, pinned) => renderToStaticMarkup(createElement(ConnectivityReadout, {
+    inspection: { plane: "coronal", index: 2, regionId: null, strengths: { projection, injection } },
+    threshold, pinned, region: null, onClear() {},
+  }));
+  // Alpha bytes produced by the Python exporter for 1% projection and 4% injection.
+  for (const pinned of [false, true]) {
+    const html = render(88 / 255, 51 / 255, 0.05, pinned);
+    assert.match(html, /~0\.99%/);
+    assert.match(html, /~4%/);
+    assert.doesNotMatch(html, />35%<|>20%</);
+  }
+  assert.match(render(88 / 255, 51 / 255, 0.3, true), /Below min\./);
+  const empty = render(0, null, 0, true);
+  assert.match(empty, />No signal</);
+  assert.match(empty, />Off</);
+  assert.doesNotMatch(empty, />~?[\d.]+%</);
+});
 
 test("hover preview preserves selected highlights and disappears without changing selection", () => {
   const selected = Object.freeze([{ maskValue: 1, color: "#ff0000", detailed: false, hemisphere: "both" }]);
@@ -243,8 +262,8 @@ test("single view preserves the original slice and has no comparison controls", 
 });
 
 test("Allen orientation markers follow the actual exported image axes in all planes", () => {
-  assert.deepEqual(ALLEN_SLICE_ORIENTATION.coronal, { top: "Dorsal", bottom: "Ventral", left: "Left", right: "Right" });
-  assert.deepEqual(ALLEN_SLICE_ORIENTATION.sagittal, { top: "Dorsal", bottom: "Ventral", left: "Anterior", right: "Posterior" });
+  assert.deepEqual(ALLEN_SLICE_ORIENTATION.coronal, { top: "Superior", bottom: "Inferior", left: "Left", right: "Right" });
+  assert.deepEqual(ALLEN_SLICE_ORIENTATION.sagittal, { top: "Superior", bottom: "Inferior", left: "Anterior", right: "Posterior" });
   assert.deepEqual(ALLEN_SLICE_ORIENTATION.axial, { top: "Anterior", bottom: "Posterior", left: "Left", right: "Right" });
   for (const orientation of ["coronal", "sagittal", "axial"]) {
     const html = render({ enabled: false, orientation });
@@ -349,7 +368,9 @@ test("missing selected modalities fall back to RARE without throwing", () => {
 test("registration QC uses the native RARE reference and independent blend control", () => {
   const html = render({ qcEnabled: true, qcRevision: "atlas-1" });
   assert.match(html, /registration-qc/);
-  assert.match(html, /id="registration-blend"/);
+  const blendId = html.match(/<label for="([^"]+)">Allen overlay<\/label>/)?.[1];
+  assert.ok(blendId);
+  assert.ok(html.includes(`id="${blendId}" type="range"`));
   assert.match(html, /value="50"/);
   assert.match(html, /\/api\/import\/viewer\/slices\/coronal\/coronal-012.webp/);
   assert.doesNotMatch(html, /comparison-pane/);

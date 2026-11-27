@@ -1,4 +1,5 @@
-import { cloneElement, useEffect, useState, type ComponentProps, type CSSProperties, type ReactElement, type WheelEventHandler } from "react";
+import { cloneElement, useEffect, useState, type ComponentProps, type ReactElement, type WheelEventHandler } from "react";
+import RegistrationBlendControls from "./RegistrationBlendControls";
 import InteractiveSlice from "./InteractiveSlice";
 import SliceViewport from "./SliceViewport";
 import { useI18n } from "./i18n";
@@ -37,14 +38,7 @@ export default function RegistrationQC({ children, revision, atlasRevision, onWh
   }, [key, plane, index, atlasRevision]);
 
   return <div className="registration-qc">
-    <div className="registration-qc-controls">
-      <label htmlFor="registration-blend">{t("Superposition Allen")}</label>
-      <output htmlFor="registration-blend">{blend}%</output>
-      <input id="registration-blend" type="range" className="viewer-range" min="0" max="100" step="1"
-        value={blend} onChange={(event) => setBlend(Number(event.target.value))}
-        style={{ "--range-progress": `${blend}%` } as CSSProperties} />
-      <div className="registration-qc-limits"><span>RARE</span><span>{t("Allen recalé")}</span></div>
-    </div>
+    <RegistrationBlendControls blend={blend} onChange={setBlend} referenceLabel="RARE" />
     <SliceViewport zoomEnabled key={`${revision}:${plane}`} onWheel={onWheel} busy={!image && failure !== key}
       brainMaskSrc={subjectSlice3DUrl(plane, index, revision)}>
       {cloneElement(children, {

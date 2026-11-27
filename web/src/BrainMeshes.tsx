@@ -20,6 +20,7 @@ import { subjectAllenDetailedRegionUrl, subjectAllenRegionUrl } from "./viewerUr
 import { markRegionMeshReady, prepareRegionGeometry } from "./regionMeshPerformance";
 import { atlasHemispherePlane } from "./hemisphereGeometry";
 import type { Hemisphere } from "./regionSelection";
+import { regionClippingPlanes } from "./sceneGeometry";
 
 const RESTING_REGION_COLOR = "#858c88";
 const DIMMED_BRAIN_OPACITY = 0.07;
@@ -120,7 +121,7 @@ export function AtlasRegion({
     scene.traverse((object: Object3D) => {
       if (!(object instanceof Mesh) || !(object.material instanceof MeshStandardMaterial)) return;
       const regionIsClipped = clipEnabled && !highlighted;
-      object.material.clippingPlanes = [...(regionIsClipped ? [clippingPlane] : []), ...atlasHemispherePlane(hemisphere)];
+      object.material.clippingPlanes = regionClippingPlanes(clipEnabled ? clippingPlane : null, highlighted, atlasHemispherePlane(hemisphere));
       object.material.clipShadows = regionIsClipped;
       object.material.needsUpdate = true;
     });
