@@ -260,14 +260,17 @@ button svg {
 }
 
 .source-selector {
-  display: grid;
-  grid-template-columns: auto auto;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  flex-shrink: 0;
   overflow: hidden;
   border: 1px solid #48515a;
   border-radius: 5px;
 }
 
 .source-selector button {
+  white-space: nowrap;
   min-height: 34px;
   padding: 0 12px;
   border: 0;

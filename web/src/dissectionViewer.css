@@ -1,0 +1,23 @@
+.dissection-viewer { height: 100%; min-height: 0; overflow: hidden; }
+.dissection-scene { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: #101314; }
+.dissection-canvas { position: relative; min-width: 0; min-height: 0; }
+.dissection-stage-controls { --dissection-thumb-size: 18px; padding: 10px 16px 8px; border-bottom: 1px solid var(--ui-border); background: #1d2124; }
+.dissection-stage-heading { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+.dissection-stage-heading output { font-weight: 600; font-variant-numeric: tabular-nums; }
+.dissection-stage-slider { display: grid; grid-template-columns: 30px minmax(0, 1fr) 30px; align-items: center; gap: 12px; margin-top: 4px; }
+.dissection-stage-slider .viewer-range::-webkit-slider-thumb { box-sizing: border-box; width: var(--dissection-thumb-size); height: var(--dissection-thumb-size); }
+.dissection-stage-slider .viewer-range::-moz-range-thumb { box-sizing: border-box; width: var(--dissection-thumb-size); height: var(--dissection-thumb-size); }
+.dissection-stage-ticks { position: relative; height: 16px; margin: 0 calc(42px + var(--dissection-thumb-size) / 2); color: var(--ui-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.dissection-stage-ticks span { position: absolute; left: var(--tick-position); transform: translateX(-50%); text-align: center; white-space: nowrap; }
+.dissection-summary strong { font-size: 14px; }
+.dissection-source { overflow-wrap: anywhere; font-size: 12px; color: var(--ui-muted); }
+.dissection-summary dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; font-size: 12px; }
+.dissection-summary dt { color: var(--ui-muted); }
+.dissection-summary dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dissection-status { position: absolute; top: 18px; left: 18px; right: 18px; max-width: 380px; padding: 12px; background: #1d2124; border: 1px solid var(--ui-border); border-radius: 4px; font-size: 13px; }
+.dissection-status progress { display: block; width: 100%; height: 7px; margin-top: 10px; accent-color: var(--ui-accent); }
+.dissection-quality { position: absolute; bottom: 12px; left: 16px; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: #1d2124; border: 1px solid var(--ui-border); font-size: 12px; border-radius: 4px; }
+.dissection-boundary-controls { display: grid; gap: 10px; font-size: 12px; }
+.dissection-boundary-controls label { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dissection-boundary-controls select { min-width: 0; width: 100%; }
+.dissection-boundary-controls p { margin: 0; overflow-wrap: anywhere; }

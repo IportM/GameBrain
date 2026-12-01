@@ -1,0 +1,6 @@
+# Offline preparation only; not required to view already prepared surfaces.
+-r requirements.txt
+pymeshlab==2025.7.post1
+mapbox-earcut==2.1.0
+shapely==2.2.0
+networkx==3.7

@@ -83,6 +83,7 @@ import {
 } from "./modalityVolume";
 import RegionSidebar from "./RegionSidebar";
 import type { CameraViewStore } from "./ViewerOrbitControls";
+import type { DissectionSeries } from "./dissectionData";
 import Workspace from "./Workspace";
 import { ImageWorkflow, WorkflowStatus, type ImageTask } from "./ImageWorkflow";
 import { useDialogFocus } from "./useDialogFocus";
@@ -101,6 +102,7 @@ import {
 
 const AtlasScene = lazy(() => import("./AtlasScene"));
 const NativeViewer = lazy(() => import("./NativeViewer"));
+const DissectionViewer = lazy(() => import("./DissectionViewer"));
 const MAJOR_REGION_IDS = new Set(REGIONS.map((region) => region.id));
 const SUBJECT_VOLUME_CENTER_MM: [number, number, number] = [0, 0, 0];
 const DEFAULT_SUBJECT_VOLUME_SPACING_MM: [number, number, number] = [0.1, 0.1, 0.1];
@@ -146,6 +148,14 @@ export default function App() {
   const selectedDetailedRegionId = primarySelection?.detailed ? primarySelection.id : null;
   const [isolatedRegionId, setIsolatedRegionId] = useState<number | null>(null);
   const [activePlane, setActivePlane] = useState<SlicePlane>("coronal");
+  const [dissectionSeries, setDissectionSeries] = useState<DissectionSeries | null>(null);
+  const [dissectionActive, setDissectionActive] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/dissection/stages", { signal: controller.signal }).then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (!controller.signal.aborted) setDissectionSeries(data?.series ?? null); }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const [sliceResolution, setSliceResolution] = useState<SliceResolution>(25);
   const [nativeSlicePositions, setNativeSlicePositions] = useState<NativeSlicePositions | null>(null);
   const [sliceIndexesBySource, setSliceIndexesBySource] = useState<
@@ -860,6 +870,7 @@ export default function App() {
   };
 
   const resetWorkspaceDisplay = () => {
+    setDissectionActive(false);
     setNativeSlicePositions(null);
     setIncludeZeroVoxels(false);
     setShowBrainOnly(false);
@@ -1945,37 +1956,40 @@ export default function App() {
       <header className="topbar">
         <div className="title-block">
           <p className="eyebrow">
-            {viewerSource === "subject" ? t("Image NIfTI importée") : t(`Allen Mouse Brain Atlas / ${sliceResolution} um`)}
+            {dissectionActive ? "Photogrammetry" : viewerSource === "subject" ? t("Image NIfTI importée") : t(`Allen Mouse Brain Atlas / ${sliceResolution} um`)}
           </p>
-          <h1>{t("Atlas anatomique")}</h1>
+          <h1>{dissectionActive ? "Dissection" : t("Atlas anatomique")}</h1>
         </div>
         <div className="topbar-actions">
-          {registrationState.hasViewerAssets && (
+          {(registrationState.hasViewerAssets || dissectionSeries) && (
             <div className="source-selector" role="group" aria-label={t("Image affichée")}>
               <button
-                aria-pressed={viewerSource === "allen"}
-                className={viewerSource === "allen" ? "is-active" : undefined}
-                onClick={() => setViewerSource("allen")}
+                aria-pressed={!dissectionActive && viewerSource === "allen"}
+                className={!dissectionActive && viewerSource === "allen" ? "is-active" : undefined}
+                onClick={() => { setDissectionActive(false); setViewerSource("allen"); }}
                 type="button"
               >{t("Allen")}</button>
-              <button
-                aria-pressed={viewerSource === "subject"}
-                className={viewerSource === "subject" ? "is-active" : undefined}
+              {registrationState.hasViewerAssets && <button
+                aria-pressed={!dissectionActive && viewerSource === "subject"}
+                className={!dissectionActive && viewerSource === "subject" ? "is-active" : undefined}
                 onClick={() => {
                   setSlice3DMode("none");
+                  setDissectionActive(false);
                   setViewerSource("subject");
                 }}
                 type="button"
-              >{t("Image importée")}</button>
+              >{t("Image importée")}</button>}
+              {dissectionSeries && <button type="button" aria-pressed={dissectionActive} className={dissectionActive ? "is-active" : undefined}
+                onClick={() => setDissectionActive(true)}>Dissection</button>}
             </div>
           )}
-          <button
+          {!dissectionActive && <button
             className={`global-reset-button connectivity-button${connectivityVisible ? " is-active" : ""}`}
             type="button"
             onClick={() => setConnectivityOpen(true)}
-          >{t("Connectivité")}</button>
+          >{t("Connectivité")}</button>}
           {stopTasksError && <span role="alert" className="stop-tasks-error">{stopTasksError}</span>}
-          {!registrationState.hasViewerAssets ? (
+          {!registrationState.hasViewerAssets || dissectionActive ? (
             <button
               className="registration-button"
               type="button"
@@ -2106,6 +2120,7 @@ export default function App() {
               {registrationState.viewerManifest?.import_mode === "native" && <NativeDataNavigation active="image"
                 disabled={imageWorkBusy} onImage={() => {}} onData={() => { setRegistrationOpen(false); setAddDataOpen(true); }} />}
               {imageWorkflow("image")}
+              {dissectionSeries && <button type="button" className="workflow-text-action" onClick={() => { setDissectionActive(true); setRegistrationOpen(false); }}>Open dissection surfaces</button>}
               <div className="registration-dataset">
                 <div>
                   <strong>
@@ -2740,7 +2755,10 @@ export default function App() {
           </section>
         </div>
       )}
-      {viewerSource === "subject" && registrationState.viewerManifest?.native
+      {dissectionActive && dissectionSeries ? <Suspense fallback={<p role="status">Loading surface viewer…</p>}>
+        <DissectionViewer series={dissectionSeries} cameraViews={cameraViews} resetRevision={cameraResetRevision}
+          onCenter={() => setCameraResetRevision((current) => current + 1)} collapsed={sidebarCollapsed} onCollapse={() => setSidebarCollapsed((current) => !current)} />
+      </Suspense> : viewerSource === "subject" && registrationState.viewerManifest?.native
         ? <Suspense fallback={<p role="status">Loading image…</p>}>
           <NativeViewer key={`${registrationState.finishedAt}:${registrationState.viewerManifest.native.fa?.version ?? ""}`} manifest={registrationState.viewerManifest}
             cameraViews={cameraViews} cameraResetRevision={cameraResetRevision} workspaceResetRevision={sceneResetKey}
@@ -3229,12 +3247,12 @@ export default function App() {
           </div>
         </section>
       </Workspace>}
-      <RegionTooltip
+      {!dissectionActive && <RegionTooltip
         name={hoveredExperiment
           ? `Experiment #${hoveredExperiment.id} / ${hoveredExperiment.primaryStructure.name || hoveredExperiment.primaryStructure.acronym}`
           : tooltipRegion?.name ?? null}
         acronym={hoveredExperiment ? undefined : tooltipRegion?.acronym}
-      />
+      />}
     </main>
   );
 }

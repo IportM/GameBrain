@@ -1,4 +1,5 @@
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
+import { serveDissection } from "./dissection";
 import {
   createWriteStream,
   existsSync,
@@ -739,6 +740,7 @@ export function importApi(
           response.end(JSON.stringify({ message: "API locale uniquement" }));
           return;
         }
+        if (serveDissection(request, response, projectRoot)) return;
         if (request.url === "/api/tasks/status" && request.method === "GET") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.setHeader("Cache-Control", "no-store");
