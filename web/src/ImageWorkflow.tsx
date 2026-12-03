@@ -1,6 +1,7 @@
 import { useI18n } from "./i18n";
 import { AlertCircle, CheckCircle2, Circle, LoaderCircle, Square } from "lucide-react";
 import { progressPercent, type TaskProgress } from "./taskProgress";
+import { describeTaskFailure, taskFailureLogs } from "./taskFailure";
 
 export type ImageTask = "image" | "atlas" | "modalities" | "connectivity";
 type TaskStatus = "idle" | "uploading" | "running" | "completed" | "failed";
@@ -66,6 +67,8 @@ export function WorkflowStatus({ status, title, message, logs = [], progress, on
   const running = status === "uploading" || status === "running";
   const percent = progressPercent(progress);
   const stopped = message === "Stopped by user";
+  const failure = status === "failed" && !stopped ? describeTaskFailure(message, logs) : null;
+  const details = failure ? taskFailureLogs(message, logs) : logs;
   const Icon = stopped ? Circle : status === "failed" ? AlertCircle : running ? LoaderCircle : status === "completed" ? CheckCircle2 : Circle;
   return <div className={`workflow-status is-${stopped ? "stopped" : status}`}>
     <div className="workflow-status-heading" role={status === "failed" && !stopped ? "alert" : "status"}>
@@ -75,7 +78,8 @@ export function WorkflowStatus({ status, title, message, logs = [], progress, on
         <Square size={13} aria-hidden="true" />{stopping ? "Stopping…" : "Stop"}
       </button>}
     </div>
-    {message && (running || status === "failed") && <p className="workflow-status-message" aria-live="polite">{t(message)}</p>}
+    {(message || failure) && (running || status === "failed") && <p className="workflow-status-message" aria-live="polite">{failure ? t(failure.summary) : t(message)}</p>}
+    {failure && <p className="workflow-status-message">{failure.guidance}</p>}
     {running && <div className="workflow-progress">
       <div className="workflow-progress-caption"><span>{progress ? t(progress.label) : t("Calcul en cours")}</span>
         <span>{percent !== null ? `${percent}%` : t("En cours")}</span></div>
@@ -85,10 +89,10 @@ export function WorkflowStatus({ status, title, message, logs = [], progress, on
       </div>
       {percent !== null && progress?.unit === "slices" && <small>{progress.completed} / {progress.total} {t("coupes")}</small>}
     </div>}
-    {logs.length > 0 && <details className="workflow-logs">
+    {details.length > 0 && <details className="workflow-logs">
       <summary>{t("Journal technique")}</summary>
       {message && !running && status !== "failed" && <p>{t(message)}</p>}
-      <pre>{logs.join("\n")}</pre>
+      <pre>{details.join("\n")}</pre>
     </details>}
   </div>;
 }

@@ -255,6 +255,12 @@ const render = (props = {}) => renderToStaticMarkup(createElement(SliceCompariso
   className: "slice-image-wrap", onWheel() {}, ...props,
 }, slice));
 
+test("comparison shows the complete original reference filename", () => {
+  const html = render({ referenceName: "sub-08_ses-5_T2map.nii.gz" });
+  assert.match(html, /sub-08_ses-5_T2map\.nii\.gz \(reference\)/);
+  assert.match(html, /aria-label="sub-08_ses-5_T2map\.nii\.gz \(reference\)"/);
+});
+
 test("single view preserves the original slice and has no comparison controls", () => {
   const html = render({ enabled: false });
   assert.match(html, /\/original.webp/);
@@ -347,10 +353,10 @@ test("maximum brain zoom keeps the whole mask inside a resized viewport", () => 
   }
 });
 
-test("comparison defaults to RARE and first modality with separate controls", () => {
+test("comparison defaults to the reference and first modality with separate controls", () => {
   const html = render();
   assert.equal((html.match(/class="comparison-pane"/g) ?? []).length, 2);
-  assert.match(html, /aria-label="RARE"/);
+  assert.match(html, /aria-label="Reference"/);
   assert.match(html, /aria-label="T1 map"/);
   assert.match(html, /value="10"/);
   assert.match(html, /value="90"/);
@@ -359,9 +365,9 @@ test("comparison defaults to RARE and first modality with separate controls", ()
   assert.equal((html.match(/aria-label="Slice zoom"/g) ?? []).length, 2);
 });
 
-test("missing selected modalities fall back to RARE without throwing", () => {
+test("missing selected modalities fall back to the reference without throwing", () => {
   const html = render({ activeId: "deleted", modalities: [] });
-  assert.equal((html.match(/aria-label="RARE"/g) ?? []).length, 2);
+  assert.equal((html.match(/aria-label="Reference"/g) ?? []).length, 2);
   assert.doesNotMatch(html, /type="number"/);
 });
 

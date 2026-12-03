@@ -98,6 +98,10 @@ export type ImportedPlane = {
 };
 
 export type ImportedManifest = {
+  mask_available?: boolean;
+  mask_assets?: string;
+  mask_source?: string;
+  reference_kind?: "image" | "anatomical";
   import_mode?: "native";
   native?: {
     image_kind?: "scalar" | "rgb";
@@ -120,6 +124,7 @@ export type ImportedManifest = {
 };
 
 export type RegistrationState = {
+  spaceId?: string | null;
   progress?: TaskProgress | null;
   status: RegistrationStatus;
   startedAt: string | null;
@@ -132,7 +137,6 @@ export type RegistrationState = {
 };
 
 export type ModalityRecord = {
-  sessionId?: string | null;
   id: string;
   name: string;
   sourceFile: string;
@@ -154,14 +158,6 @@ export type ModalityState = {
   status: "idle" | "uploading" | "completed" | "failed";
   message: string;
   modalities: ModalityRecord[];
-  sessions?: SessionRecord[];
-};
-
-export type SessionRecord = {
-  id: string;
-  name: string;
-  sourceFile: string;
-  previewModalityId: string;
 };
 
 export const INITIAL_MODALITY_STATE: ModalityState = {

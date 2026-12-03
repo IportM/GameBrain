@@ -1,7 +1,11 @@
 import { ChevronLeft, ChevronRight, Focus } from "lucide-react";
 import { useI18n } from "./i18n";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { ClipDirection, Slice3DMode } from "./atlas";
+
+export function ViewerAdvancedControls({ children }: { children: ReactNode }) {
+  return <details className="viewer-advanced-controls"><summary>Advanced</summary><div>{children}</div></details>;
+}
 
 export function ViewerSidebarHeader({ collapsed, onToggle, onCenter }: {
   collapsed: boolean; onToggle: () => void; onCenter: () => void;
@@ -21,7 +25,8 @@ export function ViewerSidebarHeader({ collapsed, onToggle, onCenter }: {
 }
 
 export function ViewerDisplayControls({ mode, onModeChange, disabled = false, direction, sideLabels, onDirectionChange,
-  opacity, onOpacityChange, opacityVisible }: {
+  opacity, onOpacityChange, opacityVisible, brainAvailable = true }: {
+  brainAvailable?: boolean;
   mode: Slice3DMode | null; onModeChange: (mode: Slice3DMode) => void; disabled?: boolean;
   direction: ClipDirection; sideLabels: Record<ClipDirection, string>; onDirectionChange: (direction: ClipDirection) => void;
   opacity: number; onOpacityChange: (opacity: number) => void; opacityVisible: boolean;
@@ -30,7 +35,7 @@ export function ViewerDisplayControls({ mode, onModeChange, disabled = false, di
   return <section className="sidebar-section">
     <p className="sidebar-section-title">{t("Affichage")}</p>
     <div className="slice-3d-mode sidebar-mode" role="group" aria-label={t("Mode de coupe 3D")}>
-      {(["none", "plane", "clip"] as const).map((value) => <button type="button" key={value} disabled={disabled}
+      {(["none", "plane", "clip"] as const).map((value) => <button type="button" key={value} disabled={disabled || (!brainAvailable && value !== "plane")}
         aria-pressed={mode === value} className={mode === value ? "is-active" : undefined} onClick={() => onModeChange(value)}>
         {value === "none" ? t("Cerveau entier") : value === "plane" ? t("Plan de coupe") : t("Cerveau coupé")}
       </button>)}

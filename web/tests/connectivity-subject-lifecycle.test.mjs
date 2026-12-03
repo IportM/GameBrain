@@ -20,6 +20,7 @@ async function subjectFixture(t, { warmWorker = false, stop, beforeStart } = {})
   t.mock.method(globalThis, "fetch", async () => { throw new Error("Offline fixture"); });
   const write = (path, data = {}) => {
     mkdirSync(dirname(path), { recursive: true });
+    if (path.endsWith(join("web", "manifest.json")) && path.includes(join("registration", "imports"))) data = { shape: [5, 3, 7], ...data };
     writeFileSync(path, JSON.stringify(data));
   };
   const registration = join(root, "registration");
@@ -133,7 +134,7 @@ test("an Allen map is published only after successful preparation and validation
   assert.equal(children.length, 3);
 });
 
-test("native projection stays with its subject through a rejected, failed or successful replacement", async (t) => {
+test("native projection stays with its subject through a rejected, failed or successful additional import", async (t) => {
   const { write, subjectA, children, call, request } = await subjectFixture(t);
   const native = "/api/connectivity/native/start";
   const upload = "/api/import/start";
@@ -165,9 +166,145 @@ test("native projection stays with its subject through a rejected, failed or suc
   assert.equal(result.nativeStatus, "idle");
   assert.equal(result.hasNativeViewerAssets, false);
   assert.deepEqual(result.nativeLogTail, []);
-  assert.equal(result.experimentId, 42);
-  assert.equal(result.hasViewerAssets, true);
+  assert.equal(result.experimentId, null);
+  assert.equal(result.hasViewerAssets, false);
   assert.ok(existsSync(oldMap));
+  assert.equal((await call("POST", "/api/spaces/A/activate")).code, 200);
+  assert.equal((await call("GET", status)).body.hasNativeViewerAssets, true);
+  assert.equal((await call("GET", status)).body.experimentId, 42);
+  assert.equal((await call("GET", "/api/import/status")).body.viewerManifest.subject, "A");
+});
+
+test("native space switching restores separate files, rejects stale tabs and deletes only the active space", async (t) => {
+  const { call, request, restart, write, registration, subjectA } = await subjectFixture(t);
+  const imports = join(registration, "imports");
+  write(join(imports, "B", "web", "manifest.json"), { subject: "B", import_mode: "native", native: {} });
+  write(join(imports, "B", "modalities", "map", "manifest.json"), { name: "B map" });
+  const aBefore = readFileSync(join(subjectA, "registration_manifest.json"), "utf8");
+  assert.equal((await request("POST", "/api/spaces/B/activate", false, { "x-gamebrain-space": "A" }).response).code, 200);
+  assert.equal((await call("GET", "/api/import/status")).body.viewerManifest.subject, "B");
+  assert.equal((await call("GET", "/api/allen-registration/status")).body.hasNativeAssets, false);
+  const stale = await request("DELETE", "/api/import/current", false, { "x-gamebrain-space": "A" }).response;
+  assert.equal(stale.code, 409); assert.equal(stale.headers.get("X-GameBrain-Space-Changed"), "1");
+  assert.ok(existsSync(join(imports, "B")));
+  await restart();
+  assert.equal((await call("GET", "/api/spaces")).body.activeId, "B");
+  assert.equal((await call("DELETE", "/api/import/current")).code, 200);
+  assert.ok(!existsSync(join(imports, "B")));
+  assert.equal(readFileSync(join(subjectA, "registration_manifest.json"), "utf8"), aBefore);
+  assert.equal((await call("GET", "/api/spaces")).body.activeId, "A");
+});
+
+test("switching is blocked while measurements or uploads hold the current space; full libraries reject uploads", async (t) => {
+  const { call, request, write, registration, subjectA } = await subjectFixture(t);
+  for (const id of ["B", "C", "D", "E"]) write(join(registration, "imports", id, "web", "manifest.json"));
+  assert.equal((await call("POST", "/api/import/start")).code, 409);
+  write(join(subjectA, "..", "modalities", "T1", "manifest.json"), { name: "T1" });
+  write(join(subjectA, "..", "modalities", "T1", "prepared.nii.gz"));
+  const pending = request("POST", "/api/modalities/T1/export-values", true);
+  assert.equal((await call("POST", "/api/spaces/B/activate")).code, 409);
+  pending.stream.end("invalid"); assert.equal((await pending.response).code, 400);
+  assert.equal((await call("POST", "/api/spaces/B/activate")).code, 200);
+});
+
+test("RARE and FA retain their own experiment and prepared files through switches and server restarts", async (t) => {
+  const { call, request, restart, write, registration, subjectA, children } = await subjectFixture(t);
+  assert.equal((await call("POST", "/api/spaces/A/activate")).code, 200);
+  const imports = join(registration, "imports");
+  const fa = join(imports, "FA");
+  write(join(fa, "web", "manifest.json"), { import_mode: "native", native: { image_kind: "rgb" } });
+  write(join(fa, "registration", "registration_manifest.json"), coreManifest);
+  write(join(fa, "registration", "native-web", "manifest.json"), { ...labelsManifest, available_regions: [9] });
+  const saved = new Map();
+  for (const [root, files] of [[join(subjectA, ".."), ["input.nii.gz", "modalities/T1/manifest.json", "registration/allen_labels_in_input_space.nii.gz"]],
+    [fa, ["input.nii.gz", "web/native-fa.json", "web/native-rgb.json", "web/tractograms/bundle/manifest.json", "web/tractograms/bundle/positions.bin", "registration/allen_labels_in_input_space.nii.gz"]]]) {
+    for (const file of files) {
+      const path = join(root, file);
+      write(path, { name: file, source_file: file, fixture: root });
+      saved.set(path, readFileSync(path));
+    }
+  }
+  experiment(join(registration, "connectivity"), 43, 25, 50, 3);
+  const select = (id) => request("POST", "/api/connectivity/start", false, { "x-experiment-id": String(id) }).response;
+  assert.equal((await select(42)).code, 200);
+  await restart();
+  assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, 42);
+  assert.equal((await call("POST", "/api/spaces/FA/activate")).code, 200);
+  assert.equal((await select(43)).code, 200);
+  await restart();
+  assert.equal((await call("GET", "/api/spaces")).body.activeId, "FA");
+  assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, 43);
+  assert.deepEqual((await call("GET", "/api/allen-registration/status")).body.nativeRegionIds, [9]);
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await call("POST", "/api/spaces/A/activate")).code, 200);
+    assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, 42);
+    assert.equal((await call("GET", "/api/modalities/status")).body.modalities.length, 1);
+    assert.deepEqual((await call("GET", "/api/allen-registration/status")).body.nativeRegionIds, [7]);
+    assert.equal((await call("POST", "/api/spaces/FA/activate")).code, 200);
+    assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, 43);
+    assert.equal((await call("GET", "/api/modalities/status")).body.modalities.length, 0);
+  }
+  for (const [path, bytes] of saved) assert.deepEqual(readFileSync(path), bytes, path);
+  assert.equal(children.length, 0);
+  rmSync(join(registration, "connectivity", "43"), { recursive: true });
+  await restart();
+  const missing = (await call("GET", "/api/connectivity/status")).body;
+  assert.equal(missing.experimentId, null);
+  assert.equal(missing.hasViewerAssets, false);
+});
+
+test("an explicitly empty space cannot inherit the experiment of the previously active space", async (t) => {
+  const { call, request, restart, write, registration } = await subjectFixture(t);
+  write(join(registration, "imports", "empty", "web", "manifest.json"));
+  write(join(registration, "imports", "empty", "space.json"), { fileName: "empty.nii.gz", experimentId: null });
+  assert.equal((await request("POST", "/api/connectivity/start", false, { "x-experiment-id": "42" }).response).code, 200);
+  assert.equal((await call("POST", "/api/spaces/empty/activate")).code, 200);
+  assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, null);
+  await restart();
+  assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, null);
+  assert.equal((await call("POST", "/api/spaces/A/activate")).code, 200);
+  assert.equal((await call("GET", "/api/connectivity/status")).body.experimentId, 42);
+});
+
+test("removed session import cannot start a job and historical prepared modalities remain readable", async (t) => {
+  const { call, request, write, subjectA, children } = await subjectFixture(t);
+  const old = join(subjectA, "..", "sessions", "old-session", "manifest.json");
+  write(old, { forward_transforms: ["forward.mat"], preview_modality_id: "old-preview" });
+  write(join(subjectA, "..", "modalities", "old-preview", "manifest.json"), {
+    name: "Historical RARE", source_file: "old.nii.gz", geometry_status: "registered", session_id: "old-session",
+  });
+  assert.equal((await call("POST", "/api/sessions/import")).code, 410);
+  for (const alignment of ["session-rare-aligned", "same-session-aligned", ""]) {
+    assert.equal((await request("POST", "/api/modalities/import", false, {
+      "x-modality-alignment": alignment, "x-session-id": "old-session",
+    }).response).code, 422);
+  }
+  assert.equal(children.length, 0);
+  const status = (await call("GET", "/api/modalities/status")).body;
+  assert.ok(!("sessions" in status));
+  assert.equal(status.modalities[0].geometryStatus, "registered");
+  assert.equal((await call("DELETE", "/api/modalities/old-preview")).code, 200);
+  assert.ok(existsSync(old));
+});
+
+test("confirmed modality import uses only the active reference without session transforms", async (t) => {
+  const { request, write, registration, subjectA, children } = await subjectFixture(t);
+  write(join(subjectA, "..", "input.nii.gz"));
+  write(join(subjectA, "..", "extraction", "brain_mask.nii.gz"));
+  write(join(registration, "src", "prepare_modality_import.py"));
+  const upload = request("POST", "/api/modalities/import", true, {
+    "x-modality-alignment": "reference-aligned", "x-modality-name": "T1", "content-length": "7",
+  });
+  upload.stream.end("fixture");
+  for (let i = 0; !children.length && i < 100; i++) await new Promise((done) => setTimeout(done, 5));
+  const child = children[0];
+  assert.ok(child);
+  assert.equal(child.args[child.args.indexOf("--reference") + 1], join(subjectA, "..", "input.nii.gz"));
+  assert.ok(!child.args.includes("--session-dir"));
+  const output = child.args[child.args.indexOf("--output") + 1];
+  write(join(output, "manifest.json"), { name: "T1", geometry_status: "compatible" });
+  child.emit("close", 0);
+  assert.equal((await upload.response).code, 201);
 });
 
 test("native import uses scalar preparation instead of brain extraction", async (t) => {
@@ -417,3 +554,51 @@ for (const endpoint of ["/api/import/current", "/api/session"]) {
     assert.ok(!existsSync(subjectA));
   });
 }
+
+test("a generic NIfTI import skips extraction without changing the existing reference on failure", async (t) => {
+  const { request, children, call, subjectA } = await subjectFixture(t);
+  const previous = readFileSync(join(subjectA, "../web/manifest.json"), "utf8");
+  const upload = request("POST", "/api/import/start", true, { "content-length": "4", "x-import-mode": "image" });
+  upload.stream.end("fake");
+  assert.equal((await upload.response).code, 202);
+  assert.ok(children.at(-1).args.includes("--skip-extraction"));
+  children.at(-1).emit("close", 1);
+  assert.equal((await call("GET", "/api/import/status")).body.hasViewerAssets, true);
+  assert.equal(readFileSync(join(subjectA, "../web/manifest.json"), "utf8"), previous);
+});
+
+test("late brain-mask publication is atomic, keeps the reference and rejects duplicate masks", async (t) => {
+  const { request, children, call, subjectA, write } = await subjectFixture(t, { beforeStart({ write, subjectA }) {
+    write(join(subjectA, "../web/manifest.json"), { mask_available: false, reference_kind: "image" });
+    write(join(subjectA, "../input.nii"), { quantitative: "unchanged" });
+  } });
+  const manifest = join(subjectA, "../web/manifest.json"), original = readFileSync(manifest, "utf8");
+  assert.equal((await call("POST", "/api/allen-registration/start")).code, 409);
+  const begin = () => {
+    const upload = request("POST", "/api/import/brain-mask", true, { "content-length": "4", "x-file-name": "T2.nii", "x-modality-alignment": "reference-aligned" });
+    upload.stream.end("fake"); return upload;
+  };
+  const waitChild = async (count) => {
+    for (let i = 0; i < 100 && children.length < count; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(children.length, count); return children.at(-1);
+  };
+  const failed = begin(), first = await waitChild(1);
+  first.stderr.write("synthetic extraction failed"); first.emit("close", 1);
+  assert.equal((await failed.response).code, 422);
+  assert.equal(readFileSync(manifest, "utf8"), original);
+  const good = begin(), child = await waitChild(2);
+  assert.ok(child.args[0].endsWith("prepare_reference_mask.py"));
+  const bundle = child.args[child.args.indexOf("--output") + 1];
+  for (const file of ["brain_mask.nii.gz", "brain_extracted.nii.gz", "brain-mask.uint8"]) write(join(bundle, file));
+  write(join(bundle, "web/subject.glb"), { mesh: "masked" });
+  write(join(bundle, "anatomical-modality/manifest.json"), { name: "T2", source_file: "T2.nii" });
+  child.emit("close", 0);
+  const result = await good.response;
+  assert.equal(result.code, 200);
+  assert.equal(result.body.image.viewerManifest.mask_available, true);
+  assert.equal(result.body.image.viewerManifest.mask_source, "T2.nii");
+  assert.deepEqual(JSON.parse(readFileSync(join(subjectA, "../input.nii"), "utf8")), { quantitative: "unchanged" });
+  const asset = await call("GET", "/api/import/viewer/subject.glb");
+  assert.deepEqual(asset.body, { mesh: "masked" });
+  assert.equal((await call("POST", "/api/import/brain-mask")).code, 409);
+});

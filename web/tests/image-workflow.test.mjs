@@ -135,7 +135,7 @@ test("file uploads report bytes and preserve HTTP error responses", async () => 
     assert.deepEqual(await response.json(), { message: "Invalid image" });
     const failed = uploadFile("/api/import/start", file, {}, () => {});
     request.onerror();
-    await assert.rejects(failed, /Transfert du fichier interrompu/);
+    await assert.rejects(failed, /File transfer interrupted/);
     const controller = new AbortController();
     const cancelled = uploadFile("/api/import/start", file, {}, () => {}, controller.signal);
     controller.abort();

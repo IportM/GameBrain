@@ -15,6 +15,7 @@ import trimesh
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from prepare_dissection_mesh import prepare, preview_scene
+from preparation_timings import PreparationTimings
 
 
 class DissectionMeshTests(unittest.TestCase):
@@ -36,7 +37,9 @@ class DissectionMeshTests(unittest.TestCase):
                     b, c, d = a + 1, a + width, a + width + 1
                     lines.extend([f"f {a}/{a} {b}/{b} {d}/{d}", f"f {a}/{a} {d}/{d} {c}/{c}"])
             (root / "surface.obj").write_text("\n".join(lines))
-            scene, bounds, original_triangles = preview_scene(root / "surface.obj", image, target=100)
+            timings = PreparationTimings()
+            scene, bounds, original_triangles = preview_scene(root / "surface.obj", image, target=100, timings=timings)
+            self.assertEqual([entry["name"] for entry in timings.stages], ["Preview: read OBJ", "Preview: decimate geometry", "Preview: rebuild UV seams"])
             self.assertEqual(original_triangles, 512)
             self.assertLess(sum(len(mesh.faces) for mesh in scene.geometry.values()), 512)
             np.testing.assert_allclose(bounds, [[10, 20, 30], [26, 36, 30]])

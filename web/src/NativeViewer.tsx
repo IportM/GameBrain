@@ -12,7 +12,7 @@ import { Mesh, MeshStandardMaterial, type Group, type Material, type Plane as Cl
 import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Matrix4, SRGBColorSpace, Vector3 } from "three";
 import NativeSelectedRegion from "./NativeSelectedRegion";
 import type { DetailedAnnotationStructure } from "./detailedAnnotations";
-import { ViewerDisplayControls, ViewerSidebarHeader } from "./ViewerControls";
+import { ViewerAdvancedControls, ViewerDisplayControls, ViewerSidebarHeader } from "./ViewerControls";
 import { nativeClippingPlane, nativeCutFaceIndices } from "./nativeClipping";
 import type { ImportedManifest } from "./data";
 import Workspace from "./Workspace";
@@ -26,6 +26,8 @@ import { nativeRegionMeshUrl } from "./viewerUrls";
 import { pickNativeRegion } from "./nativeRegionPicking";
 import { sliceCanvas, sliceSize, sliceVoxel } from "./nativeSliceRendering";
 import ViewerOrbitControls, { type CameraViewStore } from "./ViewerOrbitControls";
+import ViewerPerformanceProbe from "./ViewerPerformanceProbe";
+import { useSpaceSetting } from "./useSpaceSetting";
 import "./nativeViewer.css";
 
 type Grid = NonNullable<ImportedManifest["native"]>;
@@ -119,24 +121,24 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
   const grid = manifest.native!;
   const [volume, setVolume] = useState<Float32Array | null>(null);
   const [error, setError] = useState("");
-  const [window, setWindow] = useState(grid.window);
+  const [window, setWindow] = useSpaceSetting(`native:window:${grid.fa?.version ?? "reference"}`, grid.window);
   const [envelope, setEnvelope] = useState<Group | null>(null);
   const [envelopePending, setEnvelopePending] = useState(false);
   const [envelopeError, setEnvelopeError] = useState("");
-  const [envelopeVisible, setEnvelopeVisible] = useState(true);
-  const [planesVisible, setPlanesVisible] = useState(true);
-  const [renderMode, setRenderMode] = useState<"inspection" | "surface">("surface");
+  const [envelopeVisible, setEnvelopeVisible] = useSpaceSetting("native:envelopeVisible", true);
+  const [planesVisible, setPlanesVisible] = useSpaceSetting("native:planesVisible", true);
+  const [renderMode, setRenderMode] = useSpaceSetting<"inspection" | "surface">("native:renderMode", "surface");
   const surfaceMode = slice3DMode === "none" ? "whole" : slice3DMode;
   const flipClip = clipDirection === "positive";
   const [envelopeMask, setEnvelopeMask] = useState<Uint8Array | null>(null);
   const [rgb, setRgb] = useState<Uint8Array | null>(null);
   const [rgbName, setRgbName] = useState("");
   const [rgbError, setRgbError] = useState("");
-  const [displayRgb, setDisplayRgb] = useState(grid.image_kind === "rgb");
+  const [displayRgb, setDisplayRgb] = useSpaceSetting("native:displayRgb", grid.image_kind === "rgb");
   const [atlas, setAtlas] = useState<{ labels: Uint32Array; template: Float32Array } | null>(null);
   const [atlasError, setAtlasError] = useState("");
   const [checkingRegistration, setCheckingRegistration] = useState(false);
-  const [atlasBlend, setAtlasBlend] = useState(50);
+  const [atlasBlend, setAtlasBlend] = useSpaceSetting("native:atlasBlend", 50);
   const [regionStatuses, setRegionStatuses] = useState<Record<string, string>>({});
   const reportRegionStatus = useCallback((key: string, message: string) => setRegionStatuses((current) => current[key] === message ? current : { ...current, [key]: message }), []);
   const [hemispheres, setHemispheres] = useState<Uint8Array | null>(null);
@@ -223,17 +225,17 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
     ? { values: atlas.template, support: atlas.labels, blend: atlasBlend } : undefined,
   [atlas, checkingRegistration, atlasBlend]);
   const [tractograms, setTractograms] = useState<NativeTractogram[]>([]);
-  const [tractVisibility, setTractVisibility] = useState<Record<string, boolean>>({});
-  const [tractColors, setTractColors] = useState<Record<string, string>>({});
-  const [tractColorMode, setTractColorMode] = useState<TractColorMode>("direction");
-  const [fullStreamlines, setFullStreamlines] = useState(false);
+  const [tractVisibility, setTractVisibility] = useSpaceSetting<Record<string, boolean>>("native:tractVisibility", {});
+  const [tractColors, setTractColors] = useSpaceSetting<Record<string, string>>("native:tractColors", {});
+  const [tractColorMode, setTractColorMode] = useSpaceSetting<TractColorMode>("native:tractColorMode", "direction");
+  const [fullStreamlines, setFullStreamlines] = useSpaceSetting("native:fullStreamlines", false);
   const [tractErrors, setTractErrors] = useState<Record<string, string>>({});
   const [tractData, setTractData] = useState<Record<string, TractogramData>>({});
-  const [sliceTractsVisible, setSliceTractsVisible] = useState(true);
-  const [sliceTractsOpacity, setSliceTractsOpacity] = useState(.85);
-  const [sliceTractsThickness, setSliceTractsThickness] = useState(1);
-  const [sliceTractsWidth, setSliceTractsWidth] = useState(1.25);
-  const [sliceTractsFade, setSliceTractsFade] = useState(true);
+  const [sliceTractsVisible, setSliceTractsVisible] = useSpaceSetting("native:sliceTractsVisible", true);
+  const [sliceTractsOpacity, setSliceTractsOpacity] = useSpaceSetting("native:sliceTractsOpacity", .85);
+  const [sliceTractsThickness, setSliceTractsThickness] = useSpaceSetting("native:sliceTractsThickness", 1);
+  const [sliceTractsWidth, setSliceTractsWidth] = useSpaceSetting("native:sliceTractsWidth", 1.25);
+  const [sliceTractsFade, setSliceTractsFade] = useSpaceSetting("native:sliceTractsFade", true);
   const [tractSliceImage, setTractSliceImage] = useState<{ canvas: HTMLCanvasElement; plane: Plane; index: number; thicknessVoxels: number } | null>(null);
   const receiveTractSliceImage = useCallback((canvas: HTMLCanvasElement | null, plane: Plane, index: number, thicknessVoxels: number) => {
     setTractSliceImage(canvas ? { canvas, plane, index, thicknessVoxels } : null);
@@ -408,8 +410,7 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
               opacityVisible={Boolean(envelope && (renderMode === "inspection" || surfaceMode === "clip" || hasVisibleTracts || regions3D.length > 0))} />
             {envelopePending && <p className="native-surface-status" role="status">Preparing surface…</p>}
             {Object.entries(tractErrors).map(([id, message]) => <p key={id} role="alert" className="native-envelope-error">{message}</p>)}
-            <details className="native-inspection-details">
-              <summary>Inspection</summary>
+            <ViewerAdvancedControls>
               <div className="native-inspection">
                 <label title="Display-only envelope, not a validated brain mask."><input type="checkbox" checked={renderMode === "inspection"} disabled={!envelope}
                   onChange={(event) => setRenderMode(event.currentTarget.checked ? "inspection" : "surface")} />Inspect signal envelope</label>
@@ -418,7 +419,7 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
                   {envelope && <label><input type="checkbox" checked={envelopeVisible} onChange={(event) => setEnvelopeVisible(event.currentTarget.checked)} />Signal envelope</label>}
                 </>}
               </div>
-            </details>
+            </ViewerAdvancedControls>
             {envelopeError && <p className="native-envelope-error" role="alert">{envelopeError}</p>}
             {registrationRevision && regionSidebar}
           </div>}
@@ -486,6 +487,7 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
           {!isolatedRegions && surfaceSlice && <SlicePlane canvas={surfaceSlice} grid={grid} plane={plane} index={index} center={center} clipping={clipping} masked />}
           {!isolatedRegions && renderMode === "inspection" && planesVisible && (Object.keys(axes) as Plane[]).map((p) => <SlicePlane key={p} canvas={canvases[p]} grid={grid} plane={p} index={indexes[p]} center={center} />)}
           </group>
+          <ViewerPerformanceProbe view="native" />
           <ViewerOrbitControls source="native" views={cameraViews} revision={revision} resetRevision={cameraResetRevision}
             defaultPosition={defaultCameraPosition} minDistance={extent / 10} maxDistance={extent * 5} enableDamping={false} />
         </Canvas> : <p role="status">{error || "Loading native volume…"}</p>}

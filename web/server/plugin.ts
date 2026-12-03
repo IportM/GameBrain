@@ -1,5 +1,7 @@
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { serveDissection } from "./dissection";
+import { createDissectionImport } from "./dissectionImport";
+import { createNativeSpaces, MAX_NATIVE_SPACES } from "./nativeSpaces";
 import {
   createWriteStream,
   existsSync,
@@ -91,6 +93,7 @@ export function importApi(
   const regionStatisticsScript = resolve(projectRoot, "registration", "src", "compute_region_statistics.py");
   const regionStatisticsExportScript = resolve(projectRoot, "registration", "src", "export_region_statistics.py");
   const importsRoot = resolve(projectRoot, "registration", "imports");
+  const spaces = createNativeSpaces(importsRoot);
   const connectivityRoot = resolve(projectRoot, "registration", "connectivity");
   const persistExperimentMetadata = (id: number, metadata: AllenConnectivityExperiment | null) => {
     const directory = resolve(connectivityRoot, String(id));
@@ -222,14 +225,9 @@ export function importApi(
   };
 
   const restoreLatestImport = () => {
-    if (!existsSync(importsRoot)) return;
-    const latest = readdirSync(importsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => resolve(importsRoot, entry.name))
-      .filter((path) => existsSync(resolve(path, "web", "manifest.json")))
-      .sort((left, right) => statSync(right).mtimeMs - statSync(left).mtimeMs)[0];
-    if (!latest) return;
-    currentOutput = resolve(latest, "web");
+    const entry = spaces.active();
+    if (!entry) return;
+    currentOutput = spaces.output(entry.id);
     const manifest = resolve(currentOutput, "manifest.json");
     state = {
       status: "completed",
@@ -237,7 +235,7 @@ export function importApi(
       finishedAt: statSync(manifest).mtime.toISOString(),
       message: "Image prête dans le visualiseur",
       logTail: [],
-      fileName: basename(latest).replace(/-\d{4}-\d{2}-\d{2}T.*$/, ""),
+      fileName: entry.name,
     };
   };
 
@@ -452,8 +450,13 @@ export function importApi(
   };
   restoreLatestRegistration();
 
-  const restoreLatestConnectivity = () => {
-    const latest = latestReadyExperiment(connectivityRoot);
+  const restoreLatestConnectivity = (preferred?: number | null) => {
+    currentConnectivityOutput = null;
+    connectivityState = { status: "idle", startedAt: null, finishedAt: null,
+      message: "Select an Allen experiment", logTail: [], experimentId: null, metadata: null };
+    // Missing preference is a legacy import; explicit null means no experiment in this space.
+    const latest = preferred === undefined ? latestReadyExperiment(connectivityRoot)
+      : preferred === null ? null : readyExperiment(connectivityRoot, preferred);
     if (!latest) return;
     currentConnectivityOutput = resolve(connectivityRoot, String(latest.id), "web");
     connectivityState = {
@@ -475,31 +478,18 @@ export function importApi(
       })
       .catch(() => undefined);
   };
-  restoreLatestConnectivity();
+  restoreLatestConnectivity(spaces.active()?.experimentId);
 
   const responsePayload = () => ({
     ...state,
+    finishedAt: currentOutput && state.status === "completed" && existsSync(resolve(currentOutput, "manifest.json"))
+      ? statSync(resolve(currentOutput, "manifest.json")).mtime.toISOString() : state.finishedAt,
+    spaceId: currentOutput ? basename(resolve(currentOutput, "..")) : null,
     progress: state.status === "running" ? importProgress.current : null,
     hasViewerAssets: Boolean(viewerManifest()),
     viewerManifest: viewerManifest(),
   });
   const modalityRoot = () => currentOutput ? resolve(currentOutput, "..", "modalities") : null;
-  const sessionRoot = () => currentOutput ? resolve(currentOutput, "..", "sessions") : null;
-  const sessionRecords = () => {
-    const root = sessionRoot();
-    if (!root || !existsSync(root)) return [];
-    return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /^[a-zA-Z0-9_-]+$/.test(entry.name))
-      .flatMap((entry) => {
-        const path = resolve(root, entry.name, "manifest.json");
-        if (!existsSync(path)) return [];
-        try {
-          const manifest = JSON.parse(readFileSync(path, "utf8"));
-          const preview = String(manifest.preview_modality_id);
-          if (!/^[a-zA-Z0-9_-]+$/.test(preview) || !existsSync(resolve(modalityRoot()!, preview, "manifest.json"))) return [];
-          return [{ id: entry.name, name: String(manifest.name), sourceFile: String(manifest.source_file), previewModalityId: preview }];
-        } catch { return []; }
-      });
-  };
   const modalityBinaryCache = new Map<string, {
     values: Float32Array;
     mask: Uint8Array;
@@ -511,7 +501,7 @@ export function importApi(
     if (!cached) {
       const manifest = JSON.parse(readFileSync(resolve(directory, "manifest.json"), "utf8"));
       const valueBuffer = readFileSync(resolve(directory, "volume.float32"));
-      const maskBuffer = readFileSync(resolve(directory, "brain-mask.uint8"));
+      const maskBuffer = readFileSync(maskAssets() ? resolve(maskAssets()!, "brain-mask.uint8") : resolve(directory, "brain-mask.uint8"));
       cached = {
         values: new Float32Array(
           valueBuffer.buffer,
@@ -566,6 +556,12 @@ export function importApi(
     return [resolve(job, "input.nii.gz"), resolve(job, "input.nii")]
       .find((path) => existsSync(path)) ?? null;
   };
+  const maskAssets = () => {
+    const relative = viewerManifest()?.mask_assets;
+    return currentOutput && typeof relative === "string" && /^brain-masks\/\d+$/.test(relative) ? resolve(currentOutput, relative) : null;
+  };
+  const brainMaskInput = () => currentOutput
+    ? resolve(maskAssets() ?? resolve(currentOutput, "..", "extraction"), "brain_mask.nii.gz") : null;
   const modalityRecords = () => {
     const root = modalityRoot();
     if (!root || !existsSync(root)) return [];
@@ -580,7 +576,6 @@ export function importApi(
           name: String(manifest.name),
           sourceFile: String(manifest.source_file),
           geometryStatus: manifest.geometry_status,
-          sessionId: manifest.session_id ?? null,
           shape: manifest.shape,
           spacingMm: manifest.spacing_mm,
           sourceShape: manifest.source_shape,
@@ -600,7 +595,6 @@ export function importApi(
     status: modalityStatus,
     message: modalityMessage,
     modalities: modalityRecords(),
-    sessions: sessionRecords(),
   });
   const registrationResponsePayload = () => ({
     ...registrationState,
@@ -636,7 +630,7 @@ export function importApi(
       nativeProgress: nativeConnectivityState.status === "running" ? nativeProgress.current : null,
       hasViewerAssets: Boolean(sourceData),
       viewerManifest: sourceData,
-      nativeStatus: nativeConnectivityState.status,
+      nativeStatus: nativeConnectivityState.status === "idle" && nativeReady ? "completed" : nativeConnectivityState.status,
       nativeFinishedAt: nativeReady && nativeManifest
         ? statSync(nativeManifest).mtime.toISOString() : null,
       nativeMessage: nativeConnectivityState.message,
@@ -667,7 +661,7 @@ export function importApi(
     modalityBinaryCache.clear();
     qcReadyKey = "";
   };
-  const start = (input: string, output: string, fileName: string, previousFileName: string | null = null, native = false) => {
+  const start = (input: string, output: string, fileName: string, previousFileName: string | null = null, native = false, withoutMask = false) => {
     if (process) return;
     const prepareScript = native ? resolve(projectRoot, "registration", "src", "prepare_native_viewer.py") : script;
     const missing = [python, prepareScript, input].find((path) => !existsSync(path));
@@ -679,11 +673,11 @@ export function importApi(
       status: "running",
       startedAt: new Date().toISOString(),
       finishedAt: null,
-      message: native ? "Preparing native image" : "Extraction du cerveau et préparation de l'image",
-      logTail: [native ? "Native grid, no extraction or registration" : "Extraction cérébrale en cours"],
+      message: native || withoutMask ? "Preparing native image" : "Extraction du cerveau et préparation de l'image",
+      logTail: [native || withoutMask ? "Native grid, no extraction or registration" : "Extraction cérébrale en cours"],
       fileName,
     };
-    const child = spawnTask(python, [prepareScript, "--input", input, "--output", output], {
+    const child = spawnTask(python, [prepareScript, "--input", input, "--output", output, ...(withoutMask ? ["--skip-extraction"] : [])], {
       cwd: projectRoot,
       env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
       windowsHide: true,
@@ -699,10 +693,19 @@ export function importApi(
     });
     process.on("close", (code) => {
       if (process !== child) return;
-      const succeeded = code === 0 && existsSync(resolve(output, "manifest.json"));
+      let succeeded = code === 0 && existsSync(resolve(output, "manifest.json"));
       if (succeeded) {
-        currentOutput = output;
-        clearSubjectResults();
+        try {
+          if (currentOutput) spaces.remember(currentOutput, previousFileName, connectivityState.experimentId);
+          spaces.remember(output, fileName, null);
+          spaces.setActive(basename(resolve(output, "..")));
+          currentOutput = output;
+          clearSubjectResults();
+          restoreLatestConnectivity(null);
+        } catch (error) {
+          succeeded = false;
+          state.logTail.push(error instanceof Error ? error.message : "Could not save native space.");
+        }
       }
       const lastLogLine = state.logTail[state.logTail.length - 1];
       state = {
@@ -718,10 +721,15 @@ export function importApi(
     });
   };
 
+  const dissectionImport = createDissectionImport(projectRoot, tasks, {
+    python: () => python,
+    busy: () => Boolean(maintenanceMessage) || tasks.active(nativeRegionWorker) || importingImage() || nativeRegionsBusy() || measurements.inUse(),
+  });
   return {
     name: "gamebrain-import-api",
     async closeBundle() {
       serverClosing = true;
+      dissectionImport.close();
       cancellationGeneration += 1;
       await tasks.stopAll();
     },
@@ -740,18 +748,65 @@ export function importApi(
           response.end(JSON.stringify({ message: "API locale uniquement" }));
           return;
         }
+        if (request.url?.startsWith("/api/dissection/import/") && await dissectionImport.handle(request, response)) return;
         if (serveDissection(request, response, projectRoot)) return;
+        if (dissectionImport.busy() && request.url?.startsWith("/api/") && request.method !== "GET" && request.url !== "/api/tasks/cancel") {
+          response.statusCode = 409;
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.end(JSON.stringify({ message: "Wait for the dissection import to finish." }));
+          return;
+        }
+        const currentSpaceId = currentOutput ? basename(resolve(currentOutput, "..")) : "none";
+        const requestedSpace = request.headers["x-gamebrain-space"]
+          ?? (request.url?.startsWith("/api/") ? new URL(request.url, "http://localhost").searchParams.get("space") : null);
+        if (request.url?.startsWith("/api/") && !request.url.startsWith("/api/spaces") && requestedSpace && requestedSpace !== currentSpaceId) {
+          response.statusCode = 409;
+          response.setHeader("X-GameBrain-Space-Changed", "1");
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.end(JSON.stringify({ message: "Active native space changed. Reload the page before continuing." }));
+          return;
+        }
+        if (request.url === "/api/spaces" && request.method === "GET") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.setHeader("Cache-Control", "no-store");
+          response.end(JSON.stringify({ spaces: spaces.list(), activeId: currentOutput ? basename(resolve(currentOutput, "..")) : null, limit: MAX_NATIVE_SPACES }));
+          return;
+        }
+        const activation = request.url?.match(/^\/api\/spaces\/([a-zA-Z0-9_-]{1,240})\/activate$/);
+        if (activation && request.method === "POST") {
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          if (requestedSpace && requestedSpace !== currentSpaceId) { response.statusCode = 409; response.end(JSON.stringify({ message: "Active space changed. Reload before switching." })); return; }
+          if (maintenanceMessage || tasks.stopping || tasks.active(nativeRegionWorker) || importingImage() || nativeRegionsBusy() || measurements.inUse()) {
+            response.statusCode = 409; response.end(JSON.stringify({ message: "Wait for imports and calculations to finish before switching native spaces." })); return;
+          }
+          const target = spaces.list().find((entry) => entry.id === activation[1]);
+          if (!target) { response.statusCode = 404; response.end(JSON.stringify({ message: "Native space is unavailable." })); return; }
+          maintenanceMessage = "Switching native space. Please retry.";
+          try {
+            if (currentOutput) spaces.remember(currentOutput, state.fileName, connectivityState.experimentId);
+            await stopNativeRegionWorker();
+            cancellationGeneration += 1;
+            spaces.setActive(target.id);
+            clearSubjectResults();
+            hemisphereError = ""; hemisphereJob = null; qcJob = null;
+            restoreLatestImport(); restoreLatestRegistration(); restoreLatestConnectivity(target.experimentId);
+            response.end(JSON.stringify({ activeId: target.id }));
+          } catch (error) {
+            response.statusCode = 500; response.end(JSON.stringify({ message: error instanceof Error ? error.message : "Could not switch native spaces." }));
+          } finally { maintenanceMessage = ""; }
+          return;
+        }
         if (request.url === "/api/tasks/status" && request.method === "GET") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.setHeader("Cache-Control", "no-store");
-          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0 || measurements.inUse(), stopping: tasks.stopping }));
+          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0 || measurements.inUse(), stopping: tasks.stopping, dissection: dissectionImport.busy() }));
           return;
         }
         if (maintenanceMessage && request.url?.startsWith("/api/") && !(request.method === "GET" && /\/(status|environment)$/.test(request.url))) {
           response.statusCode = 409;
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           const group = request.url.split("/")[2];
-          const state = group === "modalities" || group === "sessions" ? modalityResponsePayload()
+          const state = group === "modalities" ? modalityResponsePayload()
             : group === "import" ? responsePayload()
             : group === "allen-registration" ? registrationResponsePayload()
             : group === "connectivity" ? connectivityResponsePayload() : {};
@@ -819,11 +874,17 @@ export function importApi(
           response.end(JSON.stringify(environment.getReport()));
           return;
         }
-        if (request.method === "POST" && /^\/api\/(?:import\/start|allen-registration\/start|modalities\/import|sessions\/import|connectivity\/(?:start|native\/start))$/.test(request.url ?? "")
+        if (request.url === "/api/sessions/import") {
+          response.statusCode = 410;
+          response.setHeader("Content-Type", "application/json; charset=utf-8");
+          response.end(JSON.stringify({ message: "Session registration was removed. Import a separate native space through My data." }));
+          return;
+        }
+        if (request.method === "POST" && /^\/api\/(?:import\/(?:start|brain-mask)|allen-registration\/start|modalities\/import|connectivity\/(?:start|native\/start))$/.test(request.url ?? "")
           && environment.getReport().status !== "ready") {
           response.statusCode = 503;
           response.setHeader("Content-Type", "application/json; charset=utf-8");
-          response.end(JSON.stringify({ status: "failed", modalities: [], sessions: [], message: "Installation Python incomplète. Vérifiez les dépendances au démarrage." }));
+          response.end(JSON.stringify({ status: "failed", modalities: [], message: "Installation Python incomplète. Vérifiez les dépendances au démarrage." }));
           return;
         }
         if (request.url === "/api/import/status" && request.method === "GET") {
@@ -836,112 +897,80 @@ export function importApi(
           response.end(JSON.stringify(modalityResponsePayload()));
           return;
         }
-        if (request.url === "/api/sessions/import" && request.method === "POST") {
+        if (request.url === "/api/import/brain-mask" && request.method === "POST") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           const reference = currentRareInput();
-          const job = currentOutput ? resolve(currentOutput, "..") : null;
-          const referenceBrain = job ? resolve(job, "extraction", "brain_extracted.nii.gz") : null;
-          const mask = job ? resolve(job, "extraction", "brain_mask.nii.gz") : null;
-          if (!reference || !referenceBrain || !mask || !existsSync(referenceBrain) || !existsSync(mask)) {
-            response.statusCode = 409;
-            response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Importez d'abord une RARE de référence", status: "failed" }));
-            return;
+          if (!currentOutput || !reference || viewerManifest()?.import_mode === "native" || viewerManifest()?.mask_available !== false) {
+            response.statusCode = 409; response.end(JSON.stringify({ message: "Choose a scalar reference without a brain mask first." })); return;
           }
-          if (process || registrationProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || state.status === "uploading") {
-            response.statusCode = 409;
-            response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Un traitement est déjà en cours" }));
-            return;
+          if (importingImage() || registrationProcess || modalityProcess || modalityStatus === "uploading" || tasks.stopping) {
+            response.statusCode = 409; response.end(JSON.stringify({ message: "Wait for the current image task to finish." })); return;
           }
-          const fileName = basename(decodeURIComponent(String(request.headers["x-file-name"] ?? "")));
-          const name = decodeURIComponent(String(request.headers["x-session-name"] ?? "")).trim().slice(0, 80);
-          const length = Number(request.headers["content-length"] ?? 0);
-          if (!name || !/\.nii(?:\.gz)?$/i.test(fileName) || !Number.isSafeInteger(length) || length <= 0 || length > 2_000_000_000) {
-            response.statusCode = 400;
-            response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Nom de session et fichier RARE NIfTI requis (2 Go maximum)", status: "failed" }));
-            return;
+          if (request.headers["x-modality-alignment"] !== "reference-aligned") {
+            response.statusCode = 422; response.end(JSON.stringify({ message: "Anatomical data must already be aligned to the reference." })); return;
           }
-          const id = `session-${Date.now()}`;
-          const directory = resolve(sessionRoot()!, id);
-          const preview = resolve(modalityRoot()!, `${id}-rare`);
-          mkdirSync(directory, { recursive: true });
-          const input = resolve(directory, fileName.toLowerCase().endsWith(".gz") ? "input.nii.gz" : "input.nii");
-          modalityStatus = "uploading";
-          modalityMessage = "Import et recalage de la nouvelle session";
-          modalityProgress.reset();
-          const destination = createWriteStream(input, { flags: "wx" });
-          let failed = false;
-          const failUpload = () => {
-            if (failed) return;
-            failed = true;
-            request.unpipe(destination);
-            destination.destroy();
-            destination.once("close", () => rmSync(directory, { recursive: true, force: true }));
-            modalityStatus = "failed";
-            modalityMessage = "Import de session interrompu";
-            if (!response.writableEnded && !response.destroyed) {
-              response.statusCode = 400;
-              response.end(JSON.stringify(modalityResponsePayload()));
-            }
-          };
-          const uploadStopped = watchUpload(request, destination, input, () => {
-            failed = true;
-            modalityStatus = "failed"; modalityMessage = "Stopped by user";
-            if (!response.writableEnded && !response.destroyed) { response.statusCode = 409; response.end(JSON.stringify(modalityResponsePayload())); }
-          });
-          let bytes = 0;
-          request.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > length) failUpload(); });
-          request.once("aborted", failUpload);
-          destination.once("error", failUpload);
-          destination.once("finish", () => {
-            if (uploadStopped()) return;
-            if (failed || bytes !== length) { failUpload(); return; }
-            modalityProcess = spawnTask(python, [
-              resolve(projectRoot, "registration", "src", "register_session.py"),
-              "--input", input, "--reference", reference, "--reference-brain", referenceBrain,
-              "--mask", mask, "--output", directory, "--preview", preview,
-              "--name", name, "--source-name", fileName,
-            ], { cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
-            let diagnostics = "";
-            const log = (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString("utf8")).slice(-8000); };
-            modalityProcess.stdout.on("data", log);
-            modalityProcess.stdout.on("data", (chunk: Buffer) => modalityProgress.push(chunk));
-            modalityProcess.stderr.on("data", log);
-            modalityProcess.once("error", (error) => { diagnostics = error.message; });
-            modalityProcess.once("close", (code) => {
-              const success = code === 0 && existsSync(resolve(directory, "manifest.json")) && existsSync(resolve(preview, "manifest.json"));
-              modalityStatus = success ? "completed" : "failed";
-              modalityMessage = success ? "Session recalée. Vérifiez sa RARE avec Comparer avant d'importer ses modalités."
-                : diagnostics.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? "Recalage de session impossible";
-              modalityProcess = null;
-              if (!success) { rmSync(directory, { recursive: true, force: true }); rmSync(preview, { recursive: true, force: true }); }
-              if (!response.writableEnded && !response.destroyed) {
-                response.statusCode = success ? 201 : 422;
-                response.end(JSON.stringify(modalityResponsePayload()));
-              }
-            });
-          });
-          request.pipe(destination);
+          let fileName = "";
+          try { fileName = basename(decodeURIComponent(String(request.headers["x-file-name"] ?? ""))); } catch { /* Rejected below. */ }
+          const size = Number(request.headers["content-length"]);
+          if (!/\.nii(?:\.gz)?$/i.test(fileName) || !Number.isSafeInteger(size) || size <= 0 || size > 1_000_000_000) {
+            response.statusCode = 400; response.end(JSON.stringify({ message: "Choose a T2 anatomical NIfTI under 1 GB." })); return;
+          }
+          const web = currentOutput, relative = `brain-masks/${Date.now()}`, bundle = resolve(web, relative);
+          mkdirSync(bundle, { recursive: true });
+          const input = resolve(bundle, fileName.toLowerCase().endsWith(".gz") ? "source.nii.gz" : "source.nii");
+          modalityStatus = "uploading"; modalityMessage = "Preparing brain mask"; modalityProgress.reset();
+          let publishedAnatomy: string | null = null, maskPublished = false;
+          try {
+            const destination = createWriteStream(input, { flags: "wx" });
+            const stopped = watchUpload(request, destination, input, () => { modalityStatus = "failed"; modalityMessage = "Stopped by user"; });
+            await new Promise<void>((done, fail) => { destination.once("finish", done); destination.once("error", fail); destination.once("close", done); request.pipe(destination); });
+            if (stopped() || requestGeneration !== cancellationGeneration) throw new Error("Stopped by user");
+            if (statSync(input).size !== size) throw new Error("The anatomical image upload is incomplete.");
+            const child = spawnTask(python, [resolve(projectRoot, "registration/src/prepare_reference_mask.py"),
+              "--input", input, "--reference", reference, "--output", bundle, "--modalities", modalityRoot()!, "--source-name", fileName],
+              { cwd: projectRoot, windowsHide: true, env: { ...processEnv, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" } });
+            modalityProcess = child;
+            let diagnostic = "", launchError = "";
+            child.stdout.on("data", (chunk: Buffer) => modalityProgress.push(chunk));
+            child.stderr.on("data", (chunk: Buffer) => { diagnostic = (diagnostic + chunk.toString("utf8")).slice(-4000); });
+            child.once("error", (error) => { launchError = error.message; });
+            const code = await new Promise<number | null>((done) => child.once("close", done));
+            if (code !== 0 || launchError || requestGeneration !== cancellationGeneration || currentOutput !== web) throw new Error(launchError || diagnostic.trim() || "Brain extraction interrupted.");
+            if (["web/subject.glb", "brain_mask.nii.gz", "brain_extracted.nii.gz", "brain-mask.uint8", "anatomical-modality/manifest.json"].some((file) => !existsSync(resolve(bundle, file)))) throw new Error("Brain mask preparation is incomplete.");
+            const manifest = viewerManifest();
+            const pending = resolve(web, "manifest.json.part");
+            writeFileSync(pending, JSON.stringify({ ...manifest, mask_available: true, mask_assets: relative, mask_source: fileName }));
+            const modalityDirectory = resolve(modalityRoot()!, `anatomical-${basename(bundle)}`);
+            mkdirSync(modalityRoot()!, { recursive: true });
+            renameSync(resolve(bundle, "anatomical-modality"), modalityDirectory);
+            publishedAnatomy = modalityDirectory;
+            renameSync(pending, resolve(web, "manifest.json"));
+            maskPublished = true;
+            modalityBinaryCache.clear();
+            state = { ...state, finishedAt: new Date().toISOString() };
+            modalityStatus = "completed"; modalityMessage = "Brain mask ready";
+            response.end(JSON.stringify({ image: responsePayload() }));
+          } catch (error) {
+            if (publishedAnatomy && !maskPublished) renameSync(publishedAnatomy, resolve(bundle, "anatomical-modality"));
+            modalityStatus = "failed"; modalityMessage = error instanceof Error ? error.message : "Brain mask preparation failed.";
+            if (!response.destroyed && !response.writableEnded) { response.statusCode = 422; response.end(JSON.stringify({ message: modalityMessage })); }
+          } finally { modalityProcess = null; }
           return;
         }
         if (request.url === "/api/modalities/import" && request.method === "POST") {
           const alignment = request.headers["x-modality-alignment"];
-          const sessionId = request.headers["x-session-id"];
-          const session = typeof sessionId === "string" && /^[a-zA-Z0-9_-]+$/.test(sessionId)
-            ? sessionRecords().find((entry) => entry.id === sessionId) : null;
-          if (alignment !== "same-session-aligned" && !(alignment === "session-rare-aligned" && session)) {
+          if (alignment !== "reference-aligned") {
             response.statusCode = 422;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify({ ...modalityResponsePayload(), status: "failed", message: "Confirmez que la modalité est déjà alignée sur la RARE de référence. Pour une autre session, un recalage entre RARE est nécessaire." }));
+            response.end(JSON.stringify({ ...modalityResponsePayload(), status: "failed", message: "Confirm that this modality is already anatomically aligned to the active reference. Import another acquisition as a separate native space." }));
             return;
           }
           const rareInput = currentRareInput();
-          const brainMask = currentOutput
-            ? resolve(currentOutput, "..", "extraction", "brain_mask.nii.gz")
-            : null;
-          if (!currentOutput || !rareInput || !brainMask || !existsSync(brainMask)) {
+          const brainMask = brainMaskInput();
+          if (!currentOutput || !rareInput || viewerManifest()?.import_mode === "native") {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify({ ...modalityResponsePayload(), status: "failed", message: "Importez d'abord une RARE" }));
+            response.end(JSON.stringify({ ...modalityResponsePayload(), status: "failed", message: "Import a scalar reference image first." }));
             return;
           }
           if (modalityProcess || importingImage() || registrationProcess || modalityStatus === "uploading") {
@@ -996,11 +1025,10 @@ export function importApi(
                 modalityImportScript,
                 "--input", input,
                 "--reference", rareInput,
-                "--mask", brainMask,
+                ...(brainMask && existsSync(brainMask) ? ["--mask", brainMask] : []),
                 "--output", output,
                 "--name", requestedName,
                 "--source-name", fileName,
-                ...(alignment === "session-rare-aligned" && session ? ["--session-dir", resolve(sessionRoot()!, session.id)] : []),
               ],
               {
                 cwd: projectRoot,
@@ -1066,12 +1094,6 @@ export function importApi(
             return;
           }
           const target = resolve(root, id);
-          if (sessionRecords().some((session) => session.previewModalityId === id)) {
-            response.statusCode = 409;
-            response.setHeader("Content-Type", "application/json; charset=utf-8");
-            response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Cette RARE est liée à une session recalée et doit être conservée pour sa vérification." }));
-            return;
-          }
           if (!target.toLocaleLowerCase().startsWith(`${resolve(root).toLocaleLowerCase()}${sep}`)) {
             response.statusCode = 400;
             response.end(JSON.stringify({ ...modalityResponsePayload(), message: "Chemin invalide" }));
@@ -1124,9 +1146,13 @@ export function importApi(
           }
           const id = match?.[1] ?? volumeMatch![1];
           const asset = match?.[2] ?? volumeMatch![2];
-          const path = resolve(root, id, asset);
+          const maskRoot = maskAssets();
+          const maskedSlices = maskRoot && asset.startsWith("slices-masked/") ? resolve(maskRoot, "modalities", id) : null;
+          const assetRoot = maskRoot && asset === "brain-mask.uint8" ? maskRoot
+            : maskedSlices && existsSync(resolve(maskedSlices, asset)) ? maskedSlices : resolve(root, id);
+          const path = resolve(assetRoot, asset);
           if (
-            !path.toLocaleLowerCase().startsWith(`${resolve(root, id).toLocaleLowerCase()}${sep}`)
+            !path.toLocaleLowerCase().startsWith(`${assetRoot.toLocaleLowerCase()}${sep}`)
             || !existsSync(path)
           ) {
             response.statusCode = 404;
@@ -1383,6 +1409,14 @@ export function importApi(
           const output = resolve(connectivityRoot, String(experimentId));
           const cached = readyExperiment(connectivityRoot, experimentId);
           if (cached && hasCurrentConnectivityQuality(connectivityRoot, experimentId)) {
+            try {
+              if (currentOutput) spaces.remember(currentOutput, state.fileName, experimentId);
+            } catch (error) {
+              response.statusCode = 500;
+              response.setHeader("Content-Type", "application/json; charset=utf-8");
+              response.end(JSON.stringify({ ...connectivityResponsePayload(), message: error instanceof Error ? error.message : "Could not save this space's experiment." }));
+              return;
+            }
             currentConnectivityOutput = resolve(output, "web");
             connectivityState = {
               status: "completed",
@@ -1501,6 +1535,7 @@ export function importApi(
             if (!failure && code === 0 && !serverClosing && requestGeneration === cancellationGeneration) {
               try {
                 publishExperiment(connectivityRoot, experimentId);
+                if (currentOutput) spaces.remember(currentOutput, state.fileName, experimentId);
                 currentConnectivityOutput = webOutput;
               } catch (error) {
                 failure = error instanceof Error ? error.message : "Could not publish the experiment.";
@@ -1611,7 +1646,11 @@ export function importApi(
             response.end(JSON.stringify({ ...registrationResponsePayload(), message: "Allen registration requires a scalar reference (FA). RGB-derived intensity is display-only." }));
             return;
           }
-          const brain = nativeFA ? currentRareInput() ?? "" : resolve(job, "extraction", "brain_extracted.nii.gz");
+          if (!nativeFA && viewerManifest()?.mask_available === false) {
+            response.statusCode = 409; response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...registrationResponsePayload(), message: "Add a compatible T2 anatomical image to create a brain mask before Allen registration." })); return;
+          }
+          const brain = nativeFA ? currentRareInput() ?? "" : resolve(maskAssets() ?? resolve(job, "extraction"), "brain_extracted.nii.gz");
           const output = resolve(job, "registration");
           const interruptionMarker = registrationMarker(output);
           const existingLabels = resolve(output, "allen_labels_in_input_space.nii.gz");
@@ -1861,6 +1900,10 @@ export function importApi(
           return;
         }
         if (request.url === "/api/import/start" && request.method === "POST") {
+          if (!spaces.canAdd()) {
+            response.statusCode = 409; response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ ...responsePayload(), message: `The library is limited to ${MAX_NATIVE_SPACES} native spaces. Remove one before importing another.` })); return;
+          }
           if (importingImage() || registrationProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading") {
             response.statusCode = 409;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -1869,7 +1912,7 @@ export function importApi(
           }
           const encodedName = request.headers["x-file-name"];
           const importMode = request.headers["x-import-mode"];
-          if (importMode !== undefined && importMode !== "native" && importMode !== "allen" && importMode !== "rgb") {
+          if (importMode !== undefined && importMode !== "native" && importMode !== "allen" && importMode !== "rgb" && importMode !== "image") {
             response.statusCode = 400;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
             response.end(JSON.stringify({ ...responsePayload(), message: "Invalid import mode." }));
@@ -1908,7 +1951,7 @@ export function importApi(
           request.pipe(destination);
           destination.on("finish", () => {
             if (uploadStopped()) return;
-            start(input, output, fileName, previousFileName, importMode === "native" || importMode === "rgb");
+            start(input, output, fileName, previousFileName, importMode === "native" || importMode === "rgb", importMode === "image");
             response.statusCode = state.status === "failed" ? 500 : 202;
             response.setHeader("Content-Type", "application/json; charset=utf-8");
             response.end(JSON.stringify(responsePayload()));
@@ -1961,6 +2004,9 @@ export function importApi(
             fileName: null,
           };
           response.setHeader("Content-Type", "application/json; charset=utf-8");
+          const remaining = spaces.list()[0];
+          spaces.setActive(remaining?.id ?? null);
+          if (remaining) { restoreLatestImport(); restoreLatestRegistration(); restoreLatestConnectivity(remaining.experimentId); }
           response.end(JSON.stringify(responsePayload()));
           return;
         }
@@ -2078,7 +2124,8 @@ export function importApi(
           const valid = asset === "subject.glb" || asset === "native-volume.bin" || asset === "signal-envelope.glb" || asset === "signal-envelope-mask.bin" || /^(?:slices(?:-3d)?|mask-outline)\/(coronal|sagittal|axial)\/(coronal|sagittal|axial)-\d{3,4}\.webp$/.test(asset);
           const faPath = asset === "native-volume.bin" ? viewerManifest()?.native?.fa?.path : undefined;
           if (faPath && !/^native-fa\/\d+\/volume\.bin$/.test(faPath)) { response.statusCode = 404; response.end("FA unavailable."); return; }
-          const path = resolve(currentOutput, faPath ?? asset);
+          const maskedAsset = asset === "subject.glb" || asset.startsWith("slices-3d/") || asset.startsWith("mask-outline/");
+          const path = maskedAsset && maskAssets() ? resolve(maskAssets()!, "web", asset) : resolve(currentOutput, faPath ?? asset);
           if (!valid || !existsSync(path)) {
             response.statusCode = 404;
             response.end("Ressource indisponible");

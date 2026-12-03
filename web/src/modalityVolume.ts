@@ -1,4 +1,5 @@
 import type { SlicePlane } from "./atlas";
+import { measureViewerLoad } from "./viewerPerformance";
 
 export type ModalitySlice = {
   values: Float32Array;
@@ -16,8 +17,13 @@ export function loadModalitySlice(
   modalityId: string,
   plane: SlicePlane,
   index: number,
+  revision = "",
 ): Promise<ModalitySlice> {
-  const key = `${modalityId}:${plane}:${index}`;
+  return measureViewerLoad("modality-slice", () => loadCachedModalitySlice(modalityId, plane, index, revision));
+}
+
+function loadCachedModalitySlice(modalityId: string, plane: SlicePlane, index: number, revision: string): Promise<ModalitySlice> {
+  const key = `${modalityId}:${plane}:${index}:${revision}`;
   const cached = cache.get(key);
   if (cached) {
     cache.delete(key);
@@ -25,7 +31,7 @@ export function loadModalitySlice(
     return cached;
   }
   const encodedId = encodeURIComponent(modalityId);
-  const request = fetch(`/api/modalities/${encodedId}/raw-slice/${plane}/${index}`)
+  const request = fetch(`/api/modalities/${encodedId}/raw-slice/${plane}/${index}${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`)
     .then(async (response) => {
       if (!response.ok) throw new Error("Coupe numérique indisponible");
       const width = Number(response.headers.get("X-Slice-Width"));

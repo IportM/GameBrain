@@ -21,3 +21,9 @@
 .dissection-boundary-controls label { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .dissection-boundary-controls select { min-width: 0; width: 100%; }
 .dissection-boundary-controls p { margin: 0; overflow-wrap: anywhere; }
+.dissection-closure-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dissection-quality:has(.dissection-failure) { right: 16px; max-width: 430px; max-height: 55%; overflow: auto; }
+.dissection-status:has(.dissection-failure) { max-height: 65%; overflow: auto; }
+.dissection-failure { min-width: 0; overflow-wrap: anywhere; }
+.dissection-failure p { margin: 6px 0; line-height: 1.5; color: var(--ui-muted); }
+.dissection-failure .workflow-logs { margin: 10px 0 0; }

@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 from task_progress import report_progress
-from native_reference import working_reference
+from native_reference import working_reference, millimetre_reference
 
 
 def require_module(name: str) -> None:
@@ -30,11 +30,13 @@ def main() -> None:
     )
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--skip-extraction", action="store_true")
     args = parser.parse_args()
 
-    require_module("ants")
-    require_module("antspynet")
-    require_module("tensorflow")
+    if not args.skip_extraction:
+        require_module("ants")
+        require_module("antspynet")
+        require_module("tensorflow")
 
     source_dir = Path(__file__).resolve().parent
     registration_dir = source_dir.parent
@@ -45,6 +47,13 @@ def main() -> None:
     brain = work / "brain_extracted.nii.gz"
     source = args.input.resolve()
     reference = working_reference(source, work / "reference-ras.nii.gz")
+    reference = millimetre_reference(reference, work / "reference-ras.nii.gz")
+
+    if args.skip_extraction:
+        run_stage("Preparing image without a brain mask", [sys.executable, str(source_dir / "export_import_web.py"),
+            "--input", str(reference), "--output", str(output),
+            *(["--reindexed-reference"] if reference != source else [])])
+        return
 
     run_stage(
         "Extraction du cerveau",

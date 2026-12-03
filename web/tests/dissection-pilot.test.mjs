@@ -100,7 +100,62 @@ test("letter-suffixed stages keep their order and preview routes never expose so
   const closure = await request(root, withClosure.stages[1].closure_url);
   assert.equal(closure.headers["Content-Type"], "application/json; charset=utf-8");
   assert.equal(JSON.parse(closure.body).display_only, true);
-  for (const path of ["/api/dissection/stages/../preview.glb", "/api/dissection/stages/08b/source.obj", "/api/dissection/stages/08b/preview/../../private.txt"]) {
+  assert.equal((await request(root, "/api/dissection/stages/08b/source.obj")).status, 404);
+  for (const path of ["/api/dissection/stages/../preview.glb", "/api/dissection/stages/08b/preview/../../private.txt"]) {
     assert.equal((await request(root, path)).handled, false);
   }
+});
+
+test("published OBJ bundles have explicit read-only routes and no arbitrary MTL asset routes", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "gamebrain-source-route-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "Mesh/prepared/pilot"), { recursive: true });
+  const metadata = { version: 2, stage: "01", source_file: "brain.obj", texture_file: "brain.jpg", bytes: 3,
+    bounds: [[0, 0, 0], [1, 1, 1]], texture_size: [1, 1] };
+  await writeFile(join(root, "Mesh/prepared/pilot/manifest.json"), JSON.stringify(metadata));
+  await writeFile(join(root, "Mesh/prepared/pilot/model.glb"), "glb");
+  for (const name of ["brain.obj", "brain.mtl", "brain.jpg"]) await writeFile(join(root, "Mesh", name), name);
+  const { series } = JSON.parse((await request(root, "/api/dissection/stages")).body);
+  const obj = series.stages[0].obj;
+  assert.equal((await request(root, obj.model_url)).body.toString(), "brain.obj");
+  assert.equal((await request(root, obj.material_url)).body.toString(), "brain.mtl");
+  assert.equal((await request(root, obj.texture_url)).body.toString(), "brain.jpg");
+  assert.equal((await request(root, "/api/dissection/stages/01/brain.jpg")).handled, false);
+});
+
+test("partial imports do not hide prepared stages of the same specimen, but never mix other specimens", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "gamebrain-complete-series-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const put = async (stage, imported, specimen = "20") => {
+    const directory = join(root, imported ? "Mesh/imports/prepared" : "Mesh/prepared", stage === "01" ? "pilot" : `stages/${stage}`);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "model.glb"), "glb");
+    await writeFile(join(directory, "manifest.json"), JSON.stringify({ version: 2, stage, bytes: 3,
+      source_file: `sub-${specimen}_epo-${stage}_ref-01_mesh.obj`, triangles: 1, bounds: [[0, 0, 0], [1, 1, 1]], texture_sha256: stage }));
+  };
+  for (const stage of ["01", "02", "08b", "14r"]) await put(stage, false);
+  await put("02", true);
+  let series = JSON.parse((await request(root, "/api/dissection/stages")).body).series;
+  assert.deepEqual(series.stages.map((stage) => stage.stage), ["01", "02", "08b", "14r"]);
+  assert.equal(series.stages[0].model_url, "/api/dissection/stages/01/model.glb");
+  assert.equal(series.stages[1].model_url, "/api/dissection/imported/stages/02/model.glb");
+  await writeFile(join(root, "Mesh/prepared/stages/02/closure.json"), "{}");
+  await writeFile(join(root, "Mesh/prepared/stages/02/boundary.json"), "{}");
+  const importedManifest = join(root, "Mesh/imports/prepared/stages/02/manifest.json");
+  const metadata = { version: 2, stage: "02", bytes: 4, source_file: "sub-20_epo-02_ref-01_mesh.obj",
+    triangles: 1, bounds: [[0, 0, 0], [1, 1, 1]], texture_sha256: "02" };
+  await writeFile(join(root, "Mesh/imports/prepared/stages/02/model.glb"), "new!");
+  await writeFile(importedManifest, JSON.stringify(metadata));
+  series = JSON.parse((await request(root, "/api/dissection/stages")).body).series;
+  assert.equal(series.stages[1].closure_url, "/api/dissection/stages/02/closure.json");
+  assert.equal(series.stages[1].closure_model_bytes, 3);
+  assert.equal(series.stages[1].boundary_url, "/api/dissection/stages/02/boundary.json");
+  assert.equal(series.stages[1].boundary_model_bytes, 3);
+  await writeFile(importedManifest, JSON.stringify({ ...metadata, bounds: [[0, 0, 0], [2, 1, 1]] }));
+  series = JSON.parse((await request(root, "/api/dissection/stages")).body).series;
+  assert.equal(series.stages[1].closure_url, undefined);
+  assert.equal(series.stages[1].boundary_url, undefined);
+  await put("02", true, "99");
+  series = JSON.parse((await request(root, "/api/dissection/stages")).body).series;
+  assert.deepEqual(series.stages.map((stage) => stage.stage), ["02"]);
 });

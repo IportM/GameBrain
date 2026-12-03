@@ -9,21 +9,26 @@ import {
   useState,
   type CSSProperties,
   type WheelEvent,
+  useSyncExternalStore,
 } from "react";
 
 import InteractiveSlice, { type ConnectivityInspection } from "./InteractiveSlice";
 import AddNativeDataDialog from "./AddNativeDataDialog";
-import NativeDataNavigation from "./NativeDataNavigation";
+import MyDataDialog from "./MyDataDialog";
+import PerformanceDialog from "./PerformanceDialog";
+import { viewerPerformance } from "./viewerPerformance";
+import { useSpaceSetting } from "./useSpaceSetting";
+import { clearSpaceSettings, defaultSpaceSource, flushSpaceSettings, hasSpaceSettings, initialNativeSpaces, readSpaceSetting, reloadNativeSpace, type NativeSpaceLibrary } from "./nativeSpaceContext";
 import { ViewerDisplayControls, ViewerSidebarHeader } from "./ViewerControls";
-import { suggestedImageType, type ImageImportType } from "./imageImportType";
+import { importTypeForManifest, suggestedImageType, type ImageImportType } from "./imageImportType";
+import DissectionImportPanel from "./DissectionImportPanel";
 import { nativeSliceCounts, resolveNativeSlicePositions, type NativeSlicePositions } from "./nativeSlicePositions";
 import SliceComparison from "./SliceComparison";
-import ModalityAlignment, { SessionImport, modalityAlignmentConfirmed, type ModalitySession } from "./ModalityAlignment";
+import ModalityAlignment from "./ModalityAlignment";
 import RegionTooltip from "./RegionTooltip";
 import ExperimentExplorerPanel from "./ExperimentExplorerPanel";
 import { hasPrimaryInjectionInRegion } from "./experimentFilter";
 import ConnectivityLibrary from "./ConnectivityLibrary";
-import { clearConnectivitySliceCache } from "./connectivitySliceCache";
 import type { DownloadedConnectivityExperiment } from "./data";
 import { ConnectivityReadout, SliceToolbar } from "./SliceToolbar";
 import type { ViewerSource } from "./AtlasScene";
@@ -91,7 +96,7 @@ import { regionHoverDelay } from "./regionMeshPerformance";
 import { regionSelectionKey, shouldReleaseRegionSelection, updateRegionSelection, type Hemisphere, type SelectedRegion } from "./regionSelection";
 import { uploadFile } from "./uploadFile";
 import type { TaskProgress } from "./taskProgress";
-import { RotateCcw, Square, X } from "lucide-react";
+import { Activity, ArrowLeft, RotateCcw, Square, X } from "lucide-react";
 import {
   detailedAnnotationMaskUrl,
   detailedAnnotationOutlineUrl,
@@ -140,27 +145,36 @@ export default function App() {
   const [hoveredRegionId, setHoveredRegionId] = useState<number | null>(null);
   const [menuHoveredRegionId, setMenuHoveredRegionId] = useState<number | null>(null);
   const [lastInspectedRegionId, setLastInspectedRegionId] = useState<number | null>(null);
-  const [selectedRegions, setSelectedRegions] = useState<SelectedRegion[]>([]);
-  const [bilateralSelection, setBilateralSelection] = useState(false);
+  const [spaceHydrating, setSpaceHydrating] = useState(hasSpaceSettings);
+  const [spaceRegistrationLoaded, setSpaceRegistrationLoaded] = useState(false);
+  const [spaceModalitiesLoaded, setSpaceModalitiesLoaded] = useState(false);
+  const restoredSpaceOnBoot = useRef(hasSpaceSettings());
+  const [spaceLibrary, setSpaceLibrary] = useState<NativeSpaceLibrary | null>(initialNativeSpaces);
+  const [spaceError, setSpaceError] = useState("");
+  const [spaceSwitching, setSpaceSwitching] = useState(false);
+  const [selectedRegions, setSelectedRegions] = useSpaceSetting<SelectedRegion[]>("selectedRegions", []);
+  const [bilateralSelection, setBilateralSelection] = useSpaceSetting("bilateralSelection", false);
   const [hoveredHemisphere, setHoveredHemisphere] = useState<Hemisphere>("right");
   const primarySelection = selectedRegions.at(-1);
   const selectedRegionId = primarySelection && !primarySelection.detailed ? primarySelection.id : null;
   const selectedDetailedRegionId = primarySelection?.detailed ? primarySelection.id : null;
   const [isolatedRegionId, setIsolatedRegionId] = useState<number | null>(null);
-  const [activePlane, setActivePlane] = useState<SlicePlane>("coronal");
+  const [activePlane, setActivePlane] = useSpaceSetting<SlicePlane>("activePlane", "coronal");
   const [dissectionSeries, setDissectionSeries] = useState<DissectionSeries | null>(null);
   const [dissectionActive, setDissectionActive] = useState(false);
+  const [dissectionFormat, setDissectionFormat] = useState<"glb" | "obj">("glb");
+  const [dissectionInitialStage, setDissectionInitialStage] = useState<string | undefined>();
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/dissection/stages", { signal: controller.signal }).then((response) => response.ok ? response.json() : null)
       .then((data) => { if (!controller.signal.aborted) setDissectionSeries(data?.series ?? null); }).catch(() => undefined);
     return () => controller.abort();
   }, []);
-  const [sliceResolution, setSliceResolution] = useState<SliceResolution>(25);
-  const [nativeSlicePositions, setNativeSlicePositions] = useState<NativeSlicePositions | null>(null);
-  const [sliceIndexesBySource, setSliceIndexesBySource] = useState<
+  const [sliceResolution, setSliceResolution] = useSpaceSetting<SliceResolution>("sliceResolution", 25);
+  const [nativeSlicePositions, setNativeSlicePositions] = useSpaceSetting<NativeSlicePositions | null>("nativeSlicePositions", null);
+  const [sliceIndexesBySource, setSliceIndexesBySource] = useSpaceSetting<
     Record<ViewerSource, Record<SlicePlane, number>>
-  >(() => {
+  >("sliceIndexesBySource", () => {
     const centeredAllenIndexes = Object.fromEntries(
       SLICE_PLANE_ORDER.map((plane) => [plane, Math.floor(sliceCount(plane, 25) / 2)]),
     ) as Record<SlicePlane, number>;
@@ -169,17 +183,20 @@ export default function App() {
       subject: { ...centeredAllenIndexes },
     };
   });
-  const [slice3DMode, setSlice3DMode] = useState<Slice3DMode>("none");
-  const [clipDirection, setClipDirection] = useState<ClipDirection>("positive");
-  const [brainOpacity, setBrainOpacity] = useState(0.35);
-  const [wholeBrainVisible, setWholeBrainVisible] = useState(true);
+  const [slice3DMode, setSlice3DMode] = useSpaceSetting<Slice3DMode>("slice3DMode", "none");
+  const [clipDirection, setClipDirection] = useSpaceSetting<ClipDirection>("clipDirection", "positive");
+  const [brainOpacity, setBrainOpacity] = useSpaceSetting("brainOpacity", 0.35);
+  const [wholeBrainVisible, setWholeBrainVisible] = useSpaceSetting("wholeBrainVisible", true);
   const [regionSearch, setRegionSearch] = useState("");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useSpaceSetting("sidebarCollapsed", false);
   const [sceneResetKey, setSceneResetKey] = useState(0);
   const [cameraResetRevision, setCameraResetRevision] = useState(0);
-  const cameraViews = useRef<CameraViewStore>({});
+  const cameraViews = useRef<CameraViewStore>(readSpaceSetting("cameraViews", {}));
   const [sceneReady, setSceneReady] = useState(false);
   const [registrationOpen, setRegistrationOpen] = useState(false);
+  const [myDataOpen, setMyDataOpen] = useState(false);
+  const [performanceOpen, setPerformanceOpen] = useState(false);
+  const performanceState = useSyncExternalStore(viewerPerformance.subscribe, viewerPerformance.getSnapshot, viewerPerformance.getSnapshot);
   const [allenRegistrationOpen, setAllenRegistrationOpen] = useState(false);
   const [connectivityOpen, setConnectivityOpen] = useState(false);
   const [downloadedConnectivity, setDownloadedConnectivity] = useState<DownloadedConnectivityExperiment[]>([]);
@@ -204,11 +221,11 @@ export default function App() {
   );
   const [connectivitySearchResults, setConnectivitySearchResults] =
     useState<ConnectivitySearchResult[]>([]);
-  const [connectivityVisible, setConnectivityVisible] = useState(false);
-  const [projectionVisible, setProjectionVisible] = useState(true);
-  const [injectionVisible, setInjectionVisible] = useState(true);
-  const [connectivityOpacity, setConnectivityOpacity] = useState(0.85);
-  const [connectivityThreshold, setConnectivityThreshold] = useState(0.05);
+  const [connectivityVisible, setConnectivityVisible] = useSpaceSetting("connectivityVisible", false);
+  const [projectionVisible, setProjectionVisible] = useSpaceSetting("projectionVisible", true);
+  const [injectionVisible, setInjectionVisible] = useSpaceSetting("injectionVisible", true);
+  const [connectivityOpacity, setConnectivityOpacity] = useSpaceSetting("connectivityOpacity", 0.85);
+  const [connectivityThreshold, setConnectivityThreshold] = useSpaceSetting("connectivityThreshold", 0.05);
   const [connectivityHoverInspection, setConnectivityHoverInspection] =
     useState<ConnectivityInspection | null>(null);
   const [connectivityPinnedInspection, setConnectivityPinnedInspection] =
@@ -216,6 +233,7 @@ export default function App() {
   const [registrationPending, setRegistrationPending] = useState(false);
   const [registrationFile, setRegistrationFile] = useState<File | null>(null);
   const [importMode, setImportMode] = useState<ImageImportType>("");
+  const [dataImportKind, setDataImportKind] = useState<"image" | "dissection">("image");
   const [nativeRgbRevision, setNativeRgbRevision] = useState(0);
   const [nativeHemispheresReady, setNativeHemispheresReady] = useState(false);
   const [nativeTractRevision, setNativeTractRevision] = useState(0);
@@ -225,14 +243,12 @@ export default function App() {
   const [nativeDataFile, setNativeDataFile] = useState<File | null>(null);
   const [modalityFile, setModalityFile] = useState<File | null>(null);
   const [modalityName, setModalityName] = useState("");
-  const [modalitySession, setModalitySession] = useState<ModalitySession>("");
-  const [modalityAligned, setModalityAligned] = useState(false);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-  const [modalityTask, setModalityTask] = useState<"modality" | "session">("modality");
+  const [modalityCreatesMask, setModalityCreatesMask] = useState(false);
   const [modalityState, setModalityState] = useState<ModalityState>(INITIAL_MODALITY_STATE);
   const [imageUploadProgress, setImageUploadProgress] = useState<TaskProgress | null>(null);
   const [stoppingTasks, setStoppingTasks] = useState(false);
   const [serverTasksRunning, setServerTasksRunning] = useState(false);
+  const [dissectionImportBusy, setDissectionImportBusy] = useState(false);
   const [stopTasksError, setStopTasksError] = useState<string | null>(null);
   const uploadControllers = useRef(new Set<AbortController>());
   const taskGeneration = useRef(0);
@@ -243,17 +259,18 @@ export default function App() {
     finally { uploadControllers.current.delete(controller); }
   };
   const [modalityUploadProgress, setModalityUploadProgress] = useState<TaskProgress | null>(null);
-  const [activeModalityId, setActiveModalityId] = useState<string | null>(null);
+  const [activeModalityId, setActiveModalityId] = useSpaceSetting<string | null>("activeModalityId", null);
+  const modalityWindowInitialized = useRef(activeModalityId);
   const [compareSlices, setCompareSlices] = useState(false);
   const [registrationQC, setRegistrationQC] = useState(false);
   const [loadedModalitySlice, setLoadedModalitySlice] = useState<{
     key: string;
     data: ModalitySlice;
   } | null>(null);
-  const [modalityMin, setModalityMin] = useState(0);
-  const [modalityMax, setModalityMax] = useState(1);
-  const [modalityPalette, setModalityPalette] = useState<ModalityPalette>("gray");
-  const [modalityInverted, setModalityInverted] = useState(false);
+  const [modalityMin, setModalityMin] = useSpaceSetting("modalityMin", 0);
+  const [modalityMax, setModalityMax] = useSpaceSetting("modalityMax", 1);
+  const [modalityPalette, setModalityPalette] = useSpaceSetting<ModalityPalette>("modalityPalette", "gray");
+  const [modalityInverted, setModalityInverted] = useSpaceSetting("modalityInverted", false);
   const [regionStatisticsPending, setRegionStatisticsPending] = useState(false);
   const [includeZeroVoxels, setIncludeZeroVoxels] = useState(false);
   const measurementQuery = includeZeroVoxels ? "?includeZeros=1" : "";
@@ -271,7 +288,7 @@ export default function App() {
     useState<AllenRegistrationState>(INITIAL_ALLEN_REGISTRATION_STATE);
   const [connectivityState, setConnectivityState] =
     useState<ConnectivityState>(INITIAL_CONNECTIVITY_STATE);
-  const [viewerSource, setViewerSource] = useState<ViewerSource>("allen");
+  const [viewerSource, setViewerSource] = useSpaceSetting<ViewerSource>("viewerSource", defaultSpaceSource);
   const experimentExplorerActive = experimentExplorerEnabled && viewerSource === "allen";
 
   useEffect(() => {
@@ -290,21 +307,20 @@ export default function App() {
       });
     return () => controller.abort();
   }, [connectivityState.finishedAt, connectivityState.nativeStatus, registrationState.finishedAt, connectivityOpen]);
-  const [showAllenRegionColors, setShowAllenRegionColors] = useState(true);
-  const [showBrainOnly, setShowBrainOnly] = useState(false);
-  const [showImportedMask, setShowImportedMask] = useState(true);
-  const [showImportedAnnotations, setShowImportedAnnotations] = useState(true);
+  const [showAllenRegionColors, setShowAllenRegionColors] = useSpaceSetting("showAllenRegionColors", true);
+  const [showBrainOnly, setShowBrainOnly] = useSpaceSetting("showBrainOnly", false);
+  const [showImportedMask, setShowImportedMask] = useSpaceSetting("showImportedMask", true);
+  const [showImportedAnnotations, setShowImportedAnnotations] = useSpaceSetting("showImportedAnnotations", true);
   const [detailedAnnotations, setDetailedAnnotations] =
     useState<DetailedAnnotationManifest | null>(null);
   const [hoveredDetailedRegionId, setHoveredDetailedRegionId] = useState<number | null>(null);
-  const [displayedDetailedRegionIds, setDisplayedDetailedRegionIds] = useState<Set<number>>(
-    () => new Set(),
+  const [displayedDetailedRegionIds, setDisplayedDetailedRegionIds] = useSpaceSetting<Set<number>>(
+    "displayedDetailedRegionIds", () => new Set(),
   );
-  const [regionVisibilityMode, setRegionVisibilityMode] = useState(false);
+  const [regionVisibilityMode, setRegionVisibilityMode] = useSpaceSetting("regionVisibilityMode", false);
   const [nativeSceneDetailedRegionId, setNativeSceneDetailedRegionId] = useState<number | null>(null);
   const activatedSubjectRevision = useRef<string | null>(null);
   const showCompletedImport = useRef(false);
-  const imageMenuRef = useRef<HTMLDetailsElement>(null);
   const sessionMenuRef = useRef<HTMLDetailsElement>(null);
   const regionExportListRef = useRef<HTMLDivElement>(null);
   const sliceWheelDelta = useRef(0);
@@ -318,16 +334,16 @@ export default function App() {
     resolution: SliceResolution;
     source: ViewerSource;
   } | null>(null);
-  const [visibility, setVisibility] = useState<Record<number, boolean>>(() =>
+  const [visibility, setVisibility] = useSpaceSetting<Record<number, boolean>>("visibility", () =>
     Object.fromEntries(REGIONS.map((region) => [region.id, true])),
   );
-  const [isolationSnapshot, setIsolationSnapshot] = useState<{
+  const [isolationSnapshot, setIsolationSnapshot] = useSpaceSetting<{
     isolatedRegions: SelectedRegion[];
     displayedDetailedRegionIds: Set<number>;
     regionVisibilityMode: boolean;
     visibility: Record<number, boolean>;
     wholeBrainVisible: boolean;
-  } | null>(null);
+  } | null>("isolationSnapshot", null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSceneReady(true), 80);
@@ -477,7 +493,7 @@ export default function App() {
     ? null
     : modalityState.modalities.find((modality) => modality.id === activeModalityId) ?? null;
   const activeModalitySliceKey = viewerSource === "subject" && activeModality
-    ? `${activeModality.id}:${activePlane}:${sliceIndexesBySource.subject[activePlane]}`
+    ? `${activeModality.id}:${activePlane}:${sliceIndexesBySource.subject[activePlane]}:${registrationState.finishedAt ?? ""}`
     : null;
   const activeModalitySlice = activeModalitySliceKey !== null
     && loadedModalitySlice?.key === activeModalitySliceKey
@@ -490,9 +506,20 @@ export default function App() {
     [modalityMax, modalityMin],
   );
   const importedManifest = registrationState.viewerManifest;
+  useEffect(() => {
+    if (importedManifest?.mask_available !== false) return;
+    setShowBrainOnly(false); setShowImportedMask(false);
+    if (viewerSource === "subject" && slice3DMode !== "plane") setSlice3DMode("plane");
+  }, [importedManifest?.mask_available, viewerSource, slice3DMode]);
   const subjectAnnotationsAvailable =
     allenRegistrationState.status === "completed" &&
     Boolean(allenRegistrationState.hasNativeAssets);
+  useEffect(() => {
+    if (!spaceHydrating || !registrationState.hasViewerAssets || !spaceRegistrationLoaded || !spaceModalitiesLoaded) return;
+    const unilateral = [...selectedRegions, ...(isolationSnapshot?.isolatedRegions ?? [])].some((entry) => entry.hemisphere && entry.hemisphere !== "both");
+    if (viewerSource === "subject" && importedManifest?.native && subjectAnnotationsAvailable && unilateral && !nativeHemispheresReady) return;
+    setSpaceHydrating(false);
+  }, [spaceHydrating, registrationState.hasViewerAssets, spaceRegistrationLoaded, spaceModalitiesLoaded, selectedRegions, isolationSnapshot, viewerSource, importedManifest, subjectAnnotationsAvailable, nativeHemispheresReady]);
   const hemisphereSelectionAvailable = viewerSource === "allen" || Boolean(importedManifest?.native && nativeHemispheresReady && subjectAnnotationsAvailable);
   useEffect(() => { setNativeHemispheresReady(false); }, [registrationState.finishedAt, allenRegistrationState.finishedAt]);
   const scenePersistentDetailedRegions = useMemo(
@@ -606,29 +633,30 @@ export default function App() {
 
   useEffect(() => {
     setHoveredDetailedRegionId(null);
+    if (spaceHydrating) return;
     const detailedSelectionAvailable = viewerSource === "allen" || subjectAnnotationsAvailable;
     if (!detailedSelectionAvailable) {
       setSelectedRegions((current) => current.some((entry) => entry.detailed) ? current.filter((entry) => !entry.detailed) : current);
     }
-  }, [activePlane, sliceIndex, sliceResolution, subjectAnnotationsAvailable, viewerSource]);
+  }, [activePlane, sliceIndex, sliceResolution, subjectAnnotationsAvailable, viewerSource, spaceHydrating]);
   useEffect(() => {
-    if (viewerSource === "subject" && !hemisphereSelectionAvailable) {
+    if (!spaceHydrating && viewerSource === "subject" && !hemisphereSelectionAvailable) {
       setSelectedRegions((current) => current.some((entry) => entry.hemisphere && entry.hemisphere !== "both")
         ? current.filter((entry) => !entry.hemisphere || entry.hemisphere === "both") : current);
     }
-  }, [viewerSource, hemisphereSelectionAvailable]);
+  }, [viewerSource, hemisphereSelectionAvailable, spaceHydrating]);
   useEffect(() => {
-    if (viewerSource !== "subject" || hemisphereSelectionAvailable || !isolationSnapshot?.isolatedRegions.some((entry) => entry.hemisphere && entry.hemisphere !== "both")) return;
+    if (spaceHydrating || viewerSource !== "subject" || hemisphereSelectionAvailable || !isolationSnapshot?.isolatedRegions.some((entry) => entry.hemisphere && entry.hemisphere !== "both")) return;
     setWholeBrainVisible(isolationSnapshot.wholeBrainVisible);
     setVisibility(isolationSnapshot.visibility);
     setDisplayedDetailedRegionIds(isolationSnapshot.displayedDetailedRegionIds);
     setRegionVisibilityMode(isolationSnapshot.regionVisibilityMode);
     setIsolationSnapshot(null);
-  }, [viewerSource, isolationSnapshot, hemisphereSelectionAvailable]);
+  }, [viewerSource, isolationSnapshot, hemisphereSelectionAvailable, spaceHydrating]);
 
   useEffect(() => {
     const closeImageMenu = (event: PointerEvent) => {
-      for (const menu of [imageMenuRef.current, sessionMenuRef.current]) {
+      for (const menu of [sessionMenuRef.current]) {
         if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) {
           menu.removeAttribute("open");
         }
@@ -636,7 +664,7 @@ export default function App() {
     };
     const closeImageMenuWithKeyboard = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        for (const menu of [imageMenuRef.current, sessionMenuRef.current]) {
+        for (const menu of [sessionMenuRef.current]) {
           if (!menu?.open) continue;
           event.preventDefault();
           menu.removeAttribute("open");
@@ -935,13 +963,15 @@ export default function App() {
   };
 
   const openImageTask = (task: ImageTask) => {
+    setMyDataOpen(false);
+    setAddDataOpen(false);
     setRegistrationOpen(task === "image");
     setAllenRegistrationOpen(task === "atlas");
     setModalitiesOpen(task === "modalities");
     setConnectivityOpen(task === "connectivity");
   };
 
-  const imageWorkBusy = registrationPending || registrationState.status === "uploading"
+  const imageWorkBusy = dissectionImportBusy || registrationPending || registrationState.status === "uploading"
     || registrationState.status === "running" || allenRegistrationState.status === "running"
     || modalityState.status === "uploading" || connectivityState.nativeStatus === "running";
   const imageWorkflow = (active: ImageTask) => registrationState.hasViewerAssets
@@ -957,6 +987,8 @@ export default function App() {
   /> : null;
 
   const closeTaskDialogs = useCallback(() => {
+    setPerformanceOpen(false);
+    setMyDataOpen(false);
     setAddDataOpen(false);
     setRegistrationOpen(false);
     setAllenRegistrationOpen(false);
@@ -964,14 +996,35 @@ export default function App() {
     setConnectivityOpen(false);
     setRegionExportOpen(false);
   }, []);
+  const openMyData = () => { closeTaskDialogs(); setMyDataOpen(true); };
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/spaces", { signal: controller.signal, cache: "no-store" }).then(async (response) => {
+      if (!response.ok) throw new Error("Native space library unavailable. Restart the local server.");
+      const payload = await response.json() as NativeSpaceLibrary;
+      if (!controller.signal.aborted) { setSpaceLibrary(payload); setSpaceError(""); }
+    }).catch((error) => { if (!controller.signal.aborted) setSpaceError(error instanceof Error ? error.message : "Native space library unavailable."); });
+    return () => controller.abort();
+  }, [myDataOpen, registrationState.finishedAt]);
+  const activateNativeSpace = async (id: string) => {
+    if (spaceSwitching || id === spaceLibrary?.activeId) return;
+    setSpaceError(""); setSpaceSwitching(true);
+    try {
+      if (!flushSpaceSettings()) throw new Error("Could not save this space's view settings. Check browser storage before switching.");
+      const response = await fetch(`/api/spaces/${encodeURIComponent(id)}/activate`, { method: "POST" });
+      const payload = await response.json() as { message?: string };
+      if (!response.ok) throw new Error(payload.message || "Could not switch native spaces.");
+      reloadNativeSpace();
+    } catch (error) { setSpaceError(error instanceof Error ? error.message : "Could not switch native spaces."); setSpaceSwitching(false); }
+  };
   useEffect(() => {
     let cancelled = false;
     const refresh = async () => {
       try {
         const response = await fetch("/api/tasks/status", { cache: "no-store" });
         if (!response.ok) return;
-        const payload = await response.json() as { running: boolean };
-        if (!cancelled) setServerTasksRunning(payload.running);
+        const payload = await response.json() as { running: boolean; dissection?: boolean };
+        if (!cancelled) { setServerTasksRunning(payload.running); setDissectionImportBusy(Boolean(payload.dissection)); }
       } catch { /* The existing dialogs report server connectivity errors. */ }
     };
     void refresh();
@@ -1005,7 +1058,7 @@ export default function App() {
     } catch (error) { setStopTasksError(error instanceof Error ? error.message : "Could not stop active tasks"); }
     finally { setStoppingTasks(false); }
   };
-  useDialogFocus(registrationOpen ? "registration-title" : allenRegistrationOpen ? "allen-registration-title"
+  useDialogFocus(performanceOpen ? "performance-title" : myDataOpen ? "my-data-title" : registrationOpen ? "registration-title" : allenRegistrationOpen ? "allen-registration-title"
     : addDataOpen ? "add-data-title" : modalitiesOpen ? "modalities-title" : connectivityOpen ? "connectivity-title"
       : regionExportOpen ? "region-export-title" : null, closeTaskDialogs);
 
@@ -1246,6 +1299,7 @@ export default function App() {
     const nextState = await readModalityResponse(response);
     if (!response.ok) throw new Error(nextState.message);
     setModalityState(nextState);
+    setSpaceModalitiesLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -1255,10 +1309,7 @@ export default function App() {
   }, [modalityState.status, refreshModalities]);
 
   useEffect(() => {
-    setModalitySession("");
-    setModalityAligned(false);
-    setSelectedSessionId("");
-    setModalityTask("modality");
+    setModalityCreatesMask(false);
     if (!registrationState.hasViewerAssets) {
       setCompareSlices(false);
       setRegistrationQC(false);
@@ -1269,16 +1320,19 @@ export default function App() {
   }, [refreshModalities, registrationState.finishedAt, registrationState.hasViewerAssets]);
 
   useEffect(() => {
+    if (!spaceModalitiesLoaded) return;
     if (
       activeModalityId !== null
       && !modalityState.modalities.some((modality) => modality.id === activeModalityId)
     ) {
       setActiveModalityId(null);
     }
-  }, [activeModalityId, modalityState.modalities]);
+  }, [activeModalityId, modalityState.modalities, spaceModalitiesLoaded]);
 
   useEffect(() => {
     if (!activeModality) return;
+    if (modalityWindowInitialized.current === activeModality.id) return;
+    modalityWindowInitialized.current = activeModality.id;
     setModalityMin(activeModality.percentiles[0]);
     setModalityMax(activeModality.percentiles[1]);
     setModalityPalette("gray");
@@ -1288,7 +1342,7 @@ export default function App() {
   useEffect(() => {
     if (!activeModality || activeModalitySliceKey === null) return;
     let cancelled = false;
-    void loadModalitySlice(activeModality.id, activePlane, sliceIndexesBySource.subject[activePlane])
+    void loadModalitySlice(activeModality.id, activePlane, sliceIndexesBySource.subject[activePlane], registrationState.finishedAt ?? "")
       .then((data) => {
         if (!cancelled) setLoadedModalitySlice({ key: activeModalitySliceKey, data });
       })
@@ -1296,15 +1350,15 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeModality, activeModalitySliceKey, activePlane, sliceIndexesBySource.subject]);
+  }, [activeModality, activeModalitySliceKey, activePlane, sliceIndexesBySource.subject, registrationState.finishedAt]);
 
   useEffect(() => {
     if (viewerSource !== "subject" || modalityState.modalities.length === 0) return;
     const index = sliceIndexesBySource.subject[activePlane];
     for (const modality of modalityState.modalities) {
-      void loadModalitySlice(modality.id, activePlane, index).catch(() => undefined);
+      void loadModalitySlice(modality.id, activePlane, index, registrationState.finishedAt ?? "").catch(() => undefined);
     }
-  }, [activePlane, modalityState.modalities, sliceIndexesBySource.subject, viewerSource]);
+  }, [activePlane, modalityState.modalities, sliceIndexesBySource.subject, viewerSource, registrationState.finishedAt]);
 
   useEffect(() => {
     if (viewerSource !== "subject" || !activeModality || measuredRegionId === null) {
@@ -1345,6 +1399,7 @@ export default function App() {
       .then((nextState) => {
         if (!cancelled) {
           setAllenRegistrationState(nextState);
+          setSpaceRegistrationLoaded(true);
         }
       })
       .catch(() => undefined);
@@ -1394,6 +1449,7 @@ export default function App() {
     if (registrationState.status !== "completed" || !registrationState.hasViewerAssets || !registrationState.viewerManifest || !revision || activatedSubjectRevision.current === revision) {
       return;
     }
+    const preserveView = restoredSpaceOnBoot.current && activatedSubjectRevision.current === null;
     activatedSubjectRevision.current = revision;
     setAddDataOpen(false);
     setNativeDataFile(null);
@@ -1401,7 +1457,8 @@ export default function App() {
     setNativeRgbRevision(0);
     setNativeTractRevision(0);
     setNativeDataKind("rgb");
-    setImportMode(registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
+    setImportMode(importTypeForManifest(registrationState.viewerManifest));
+    if (preserveView) { setRegistrationFile(null); return; }
     setShowBrainOnly(false);
     setRegistrationFile(null);
     if (!registrationState.viewerManifest.native) setSliceIndexesBySource((current) => ({
@@ -1414,7 +1471,7 @@ export default function App() {
       ) as Record<SlicePlane, number>,
     }));
     resetRegionDisplay();
-    setSlice3DMode("none");
+    setSlice3DMode(registrationState.viewerManifest.mask_available === false ? "plane" : "none");
     if (showCompletedImport.current) {
       showCompletedImport.current = false;
       clearSubjectAnalysis();
@@ -1551,6 +1608,7 @@ export default function App() {
   const startRegistration = async () => {
     const generation = taskGeneration.current;
     if (!registrationFile || !importMode) return;
+    if (!flushSpaceSettings()) { window.alert("Could not save this space's view settings. Check browser storage before importing another space."); return; }
     setRegistrationPending(true);
     setRegistrationState((current) => ({
       ...current,
@@ -1613,28 +1671,34 @@ export default function App() {
 
   const importModality = async () => {
     const generation = taskGeneration.current;
-    const registered = modalityState.sessions?.some((entry) => entry.id === selectedSessionId) ?? false;
-    if (!modalityFile || !modalityName.trim() || !modalityAlignmentConfirmed(modalitySession, modalityAligned, registered)) return;
+    if (!modalityFile || (!modalityCreatesMask && !modalityName.trim())) return;
     setModalityState((current) => ({
       ...current,
       status: "uploading",
       message: "Import et validation de la modalité",
     }));
     try {
-      const response = await uploadTaskFile("/api/modalities/import", modalityFile, {
+      const response = await uploadTaskFile(modalityCreatesMask ? "/api/import/brain-mask" : "/api/modalities/import", modalityFile, {
           "X-File-Name": encodeURIComponent(modalityFile.name),
           "X-Modality-Name": encodeURIComponent(modalityName.trim()),
-          "X-Modality-Alignment": modalitySession === "other" ? "session-rare-aligned" : "same-session-aligned",
-          ...(modalitySession === "other" ? { "X-Session-Id": selectedSessionId } : {}),
+          "X-Modality-Alignment": "reference-aligned",
         }, setModalityUploadProgress);
+      if (modalityCreatesMask) {
+        const payload = await response.json() as { image?: RegistrationState; message?: string };
+        if (generation !== taskGeneration.current) return;
+        if (!response.ok || !payload.image) throw new Error(payload.message ?? "Brain mask preparation failed.");
+        activatedSubjectRevision.current = payload.image.finishedAt;
+        setRegistrationState(payload.image);
+        setModalityState((current) => ({ ...current, status: "completed", message: "Brain mask ready" }));
+        setModalityFile(null); setModalityCreatesMask(false); setModalitiesOpen(false);
+        return;
+      }
       const nextState = await readModalityResponse(response);
       if (generation !== taskGeneration.current) return;
       setModalityState(nextState);
       if (!response.ok) throw new Error(nextState.message);
       setModalityFile(null);
       setModalityName("");
-      setModalitySession("");
-      setModalityAligned(false);
       setActiveModalityId(null);
     } catch (error) {
       if (generation !== taskGeneration.current) return;
@@ -1643,30 +1707,6 @@ export default function App() {
         status: "failed",
         message: error instanceof Error ? error.message : "L'import de la modalité a échoué",
       }));
-    }
-  };
-
-  const registerSession = async (name: string, file: File): Promise<boolean> => {
-    const generation = taskGeneration.current;
-    setModalityState((current) => ({ ...current, status: "uploading", message: "Import et recalage de la nouvelle session" }));
-    setModalityAligned(false);
-    try {
-      const response = await uploadTaskFile("/api/sessions/import", file,
-        { "X-File-Name": encodeURIComponent(file.name), "X-Session-Name": encodeURIComponent(name) }, setModalityUploadProgress);
-      const next = await readModalityResponse(response);
-      if (generation !== taskGeneration.current) return false;
-      setModalityState(next);
-      if (!response.ok) throw new Error(next.message);
-      const previous = new Set(modalityState.sessions?.map((entry) => entry.id) ?? []);
-      const added = next.sessions?.find((entry) => !previous.has(entry.id));
-      setSelectedSessionId(added?.id ?? "");
-      setModalitySession("other");
-      setModalityTask("modality");
-      return true;
-    } catch (error) {
-      if (generation !== taskGeneration.current) return false;
-      setModalityState((current) => ({ ...current, status: "failed", message: error instanceof Error ? error.message : "Recalage de session impossible" }));
-      return false;
     }
   };
 
@@ -1858,25 +1898,8 @@ export default function App() {
       if (!response.ok) {
         throw new Error(nextState.message);
       }
-      setRegistrationState(nextState);
-      clearSubjectAnalysis();
-      setModalityState(INITIAL_MODALITY_STATE);
-      setModalityFile(null);
-      setModalityName("");
-      setActiveModalityId(null);
-      setRegistrationFile(null);
-      setViewerSource("allen");
-      setSlice3DMode("none");
-      setSliceIndexesBySource((current) => ({
-        ...current,
-        allen: Object.fromEntries(
-          SLICE_PLANE_ORDER.map((plane) => [
-            plane,
-            Math.floor(sliceCount(plane, sliceResolution) / 2),
-          ]),
-        ) as Record<SlicePlane, number>,
-      }));
-      resetRegionDisplay();
+      clearSpaceSettings();
+      reloadNativeSpace();
     } catch (error) {
       window.alert(t(error instanceof Error ? error.message : "L'image n'a pas pu être supprimée"));
     }
@@ -1884,33 +1907,15 @@ export default function App() {
 
   const resetEntireSession = async () => {
     const confirmed = window.confirm(
-      t("Tout supprimer et revenir à l'état initial ?\n\nL'image importée, son recalage et toutes les données de connectivité calculées seront définitivement effacés."),
+      "Delete ALL native spaces, attached data, registrations and connectivity calculations? This cannot be undone.",
     );
     if (!confirmed) return;
     try {
       const response = await fetch("/api/session", { method: "DELETE" });
       const payload = await response.json() as { ok: boolean; message: string };
       if (!response.ok || !payload.ok) throw new Error(payload.message);
-      clearConnectivitySliceCache();
-      setRegistrationState(INITIAL_REGISTRATION_STATE);
-      setAllenRegistrationState(INITIAL_ALLEN_REGISTRATION_STATE);
-      setConnectivityState(INITIAL_CONNECTIVITY_STATE);
-      setModalityState(INITIAL_MODALITY_STATE);
-      setModalityFile(null);
-      setModalityName("");
-      setRegistrationFile(null);
-      setConnectivityExperimentId("100140756");
-      setConnectivitySearchStatus("idle");
-      setConnectivitySearchMessage("Recherchez une région d'injection Allen");
-      setConnectivitySearchResults([]);
-      resetWorkspaceDisplay();
-      const centeredAllenIndexes = Object.fromEntries(
-        SLICE_PLANE_ORDER.map((plane) => [plane, Math.floor(sliceCount(plane, 25) / 2)]),
-      ) as Record<SlicePlane, number>;
-      setSliceIndexesBySource({
-        allen: centeredAllenIndexes,
-        subject: { ...centeredAllenIndexes },
-      });
+      clearSpaceSettings(true);
+      window.location.reload();
     } catch (error) {
       window.alert(t(error instanceof Error ? error.message : "La réinitialisation complète a échoué"));
     }
@@ -1979,8 +1984,9 @@ export default function App() {
                 }}
                 type="button"
               >{t("Image importée")}</button>}
-              {dissectionSeries && <button type="button" aria-pressed={dissectionActive} className={dissectionActive ? "is-active" : undefined}
-                onClick={() => setDissectionActive(true)}>Dissection</button>}
+              {dissectionSeries && (["glb", "obj"] as const).map((format) => <button key={format} type="button"
+                aria-pressed={dissectionActive && dissectionFormat === format} className={dissectionActive && dissectionFormat === format ? "is-active" : undefined}
+                onClick={() => { setDissectionFormat(format); setDissectionActive(true); }}>Dissection {format.toUpperCase()}</button>)}
             </div>
           )}
           {!dissectionActive && <button
@@ -1993,78 +1999,14 @@ export default function App() {
             <button
               className="registration-button"
               type="button"
-              onClick={() => setRegistrationOpen(true)}
+              onClick={() => { if (dissectionActive) setDataImportKind("dissection"); setRegistrationOpen(true); }}
             >
               Import data
             </button>
           ) : (
-            <details className="image-menu" ref={imageMenuRef}>
-              <summary>
-                <span>My data</span>
-                <span
-                  className={`image-menu-status${subjectAnnotationsAvailable ? " is-ready" : ""}${allenRegistrationState.status === "running" ? " is-running" : ""}`}
-                  aria-hidden="true"
-                />
-              </summary>
-              <div className="image-menu-popover">
-                <div className="image-menu-heading">
-                  <strong>{registrationState.fileName ?? t("Image importée")}</strong>
-                  <span>
-                    {registrationState.viewerManifest?.import_mode === "native" ? "Native space"
-                      : allenRegistrationState.status === "running"
-                      ? t("Recalage Allen en cours")
-                      : subjectAnnotationsAvailable
-                        ? t("Régions Allen disponibles")
-                        : t("Régions Allen non calculées")}
-                  </span>
-                </div>
-                <button
-                  aria-label={t("Gérer l'image et son import")}
-                  type="button"
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    setRegistrationOpen(true);
-                  }}
-                >{t("Image et import")}</button>
-                <button
-                  aria-label={allenRegistrationState.status === "running" ? t("Suivre le recalage Allen") : subjectAnnotationsAvailable
-                    ? t("Gérer le recalage Allen de l'image importée")
-                    : t("Recaler l'image importée avec Allen")}
-                  type="button"
-                  disabled={registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa}
-                  title={registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa ? "A scalar reference (FA) is required for Allen registration." : registrationState.viewerManifest?.import_mode === "native" ? "Experimental Allen registration to the native scalar image" : undefined}
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    setAllenRegistrationOpen(true);
-                  }}
-                >
-                  {allenRegistrationState.status === "running" ? t("Suivre le recalage") : t("Recalage Allen")}
-                </button>
-                <button
-                  aria-label="Add data"
-                  type="button"
-                  onClick={(event) => {
-                    event.currentTarget.closest("details")?.removeAttribute("open");
-                    if (registrationState.viewerManifest?.import_mode === "native") setAddDataOpen(true);
-                    else setModalitiesOpen(true);
-                  }}
-                >Add data{modalityState.modalities.length > 0
-                    ? ` (${modalityState.modalities.length})`
-                    : ""}
-                </button>
-                <button
-                  aria-label={t("Supprimer l'image importée")}
-                  className="is-danger"
-                  type="button"
-                  disabled={imageWorkBusy}
-                  onClick={() => {
-                    if (window.confirm(t("Supprimer l’image importée et toutes les données générées ?"))) {
-                      void deleteImportedImage();
-                    }
-                  }}
-                >{t("Supprimer l’image")}</button>
-              </div>
-            </details>
+            <button type="button" className="registration-button my-data-button" onClick={openMyData}>
+              My data<span className={`image-menu-status${subjectAnnotationsAvailable ? " is-ready" : ""}${allenRegistrationState.status === "running" ? " is-running" : ""}`} aria-hidden="true" />
+            </button>
           )}
           {viewerSource === "subject" && activeModality && subjectAnnotationsAvailable && (
             <button
@@ -2076,6 +2018,10 @@ export default function App() {
           <details className="image-menu session-menu" ref={sessionMenuRef}>
             <summary>{t("Session")}</summary>
             <div className="image-menu-popover">
+              <button type="button" onClick={(event) => {
+                event.currentTarget.closest("details")?.removeAttribute("open");
+                closeTaskDialogs(); setPerformanceOpen(true);
+              }}><Activity size={15} aria-hidden="true" />{performanceState.recording ? "Performance · Recording" : "Performance check"}</button>
               <button type="button" className="is-danger"
                 disabled={stoppingTasks || !(serverTasksRunning || imageWorkBusy || connectivityState.status === "running" || regionStatisticsPending || regionExportPending)}
                 title="Stop active imports and calculations"
@@ -2097,17 +2043,28 @@ export default function App() {
           </details>
         </div>
       </header>
+      {performanceOpen && <PerformanceDialog onClose={() => setPerformanceOpen(false)} />}
+      {myDataOpen && registrationState.hasViewerAssets && <MyDataDialog image={registrationState} registration={allenRegistrationState}
+        modalities={modalityState.modalities} busy={imageWorkBusy || serverTasksRunning || regionStatisticsPending || regionExportPending || spaceSwitching} onClose={() => setMyDataOpen(false)}
+        spaces={spaceLibrary} spaceError={spaceError} switching={spaceSwitching} onActivateSpace={(id) => void activateNativeSpace(id)}
+        onViewReference={() => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(null); setCompareSlices(false); setRegistrationQC(false); closeTaskDialogs(); }}
+        onImportSpace={() => { closeTaskDialogs(); setDataImportKind("image"); setRegistrationOpen(true); }}
+        onAdd={() => { closeTaskDialogs(); if (registrationState.viewerManifest?.import_mode === "native") setAddDataOpen(true); else setModalitiesOpen(true); }}
+        onRegistration={() => openImageTask("atlas")}
+        onDeleteReference={() => { if (window.confirm("Remove ONLY this native space and its attached data? Other spaces will be kept.")) { closeTaskDialogs(); void deleteImportedImage(); } }}
+        onViewModality={(id) => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(id); setCompareSlices(false); setRegistrationQC(false); closeTaskDialogs(); }}
+        onDeleteModality={(id) => { if (window.confirm("Remove this modality and its generated data?")) void deleteModality(id); }} />}
       {registrationOpen && (
         <div className="registration-overlay" role="presentation">
           <section
             aria-labelledby="registration-title"
             aria-modal="true"
-            className="registration-dialog"
+            className="registration-dialog data-import-dialog"
             role="dialog"
           >
             <header className="registration-dialog-header">
               <div>
-                <h2 id="registration-title">{registrationState.hasViewerAssets && !registrationFile ? t("Image de référence") : t("Importer une image")}</h2>
+                <h2 id="registration-title">Import data</h2>
               </div>
               <button
                 aria-label={t("Fermer")}
@@ -2116,9 +2073,20 @@ export default function App() {
                 onClick={() => setRegistrationOpen(false)}
               >{t("×")}</button>
             </header>
+            <label className="data-import-kind"><span>Data type</span><select aria-label="Import data type" value={dataImportKind} disabled={imageWorkBusy}
+              onChange={(event) => setDataImportKind(event.currentTarget.value as "image" | "dissection")}>
+              <option value="image">Reference image (NIfTI)</option><option value="dissection">Dissection mesh</option>
+            </select></label>
+            {dataImportKind === "dissection" ? <DissectionImportPanel disabled={imageWorkBusy} onClose={() => setRegistrationOpen(false)} onStop={() => void stopAllTasks()}
+              onOpen={async (stage) => {
+                const response = await fetch("/api/dissection/stages", { cache: "no-store" });
+                const result = await response.json() as { series: DissectionSeries | null };
+                if (!response.ok || !result.series) throw new Error("Dissection surfaces unavailable.");
+                setDissectionInitialStage(stage ?? result.series.stages.at(-1)?.stage);
+                setDissectionSeries(result.series); setDissectionActive(true); setRegistrationOpen(false);
+              }} /> : <>
             <div className="registration-dialog-body">
-              {registrationState.viewerManifest?.import_mode === "native" && <NativeDataNavigation active="image"
-                disabled={imageWorkBusy} onImage={() => {}} onData={() => { setRegistrationOpen(false); setAddDataOpen(true); }} />}
+              {registrationState.hasViewerAssets && <button type="button" className="workflow-text-action" onClick={openMyData}><ArrowLeft size={14} />My data</button>}
               {imageWorkflow("image")}
               {dissectionSeries && <button type="button" className="workflow-text-action" onClick={() => { setDissectionActive(true); setRegistrationOpen(false); }}>Open dissection surfaces</button>}
               <div className="registration-dataset">
@@ -2144,8 +2112,7 @@ export default function App() {
                     setRegistrationFile(file);
                     setNativeDataError("");
                     const suggested = file ? suggestedImageType(file.name) : "";
-                    setImportMode(file ? suggested : registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb"
-                      : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
+                    setImportMode(file ? suggested : importTypeForManifest(registrationState.viewerManifest));
                     setRegistrationState((current) => ({
                       ...current,
                       status: file ? "idle" : current.status,
@@ -2158,19 +2125,20 @@ export default function App() {
               </label>
               {(registrationFile || registrationState.hasViewerAssets) && <label className="import-image-type">
                 <span>Image type</span>
-                <select value={registrationFile ? importMode : registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen"}
+                <select value={registrationFile ? importMode : importTypeForManifest(registrationState.viewerManifest)}
                   disabled={imageWorkBusy || !registrationFile}
                   onChange={(event) => setImportMode(event.currentTarget.value as ImageImportType)}>
                   <option value="">Choose image type</option>
-                  <option value="allen">Anatomical reference (RARE / T2)</option>
-                  <option value="native">Scalar image (FA / other)</option>
+                  <option value="image">NIfTI image (without automatic extraction)</option>
+                  <option value="allen">T2-weighted anatomy (automatic brain mask)</option>
+                  <option value="native">FA / diffusion scalar image</option>
                   <option value="rgb">RGB image</option>
                 </select>
               </label>}
               {registrationFile && registrationState.hasViewerAssets && !imageWorkBusy && (
                 <button type="button" className="workflow-text-action" onClick={() => {
                   setRegistrationFile(null);
-                  setImportMode(registrationState.viewerManifest?.native?.image_kind === "rgb" ? "rgb" : registrationState.viewerManifest?.import_mode === "native" ? "native" : "allen");
+                  setImportMode(importTypeForManifest(registrationState.viewerManifest));
                   setNativeDataError("");
                   setRegistrationState((current) => ({ ...current, status: "completed", message: "Image disponible" }));
                 }}>{t("Conserver l'image actuelle")}</button>
@@ -2181,7 +2149,7 @@ export default function App() {
                 status={registrationPending ? "running" : registrationState.status}
                 title={registrationState.status === "failed" ? t("Import interrompu")
                   : registrationState.status === "uploading" ? t("Transfert de l'image")
-                    : registrationPending || registrationState.status === "running" ? importMode === "native" || importMode === "rgb" ? "Preparing native image" : t("Préparation du cerveau et des coupes")
+                    : registrationPending || registrationState.status === "running" ? importMode === "native" || importMode === "rgb" || importMode === "image" ? "Preparing native image" : t("Préparation du cerveau et des coupes")
                       : registrationFile ? t("Image prête à importer")
                         : registrationState.hasViewerAssets ? t("Image disponible") : t("Choisir une image NIfTI")}
                 message={registrationState.message} logs={registrationFile && registrationState.status === "idle" ? [] : registrationState.logTail}
@@ -2192,6 +2160,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    setDissectionActive(false);
                     setSlice3DMode("none");
                     setViewerSource("subject");
                     setRegistrationOpen(false);
@@ -2204,27 +2173,17 @@ export default function App() {
               <button
                 className="is-primary"
                 type="button"
-                disabled={
-                  (!registrationFile && !registrationState.hasViewerAssets) ||
-                  (registrationFile !== null && !importMode) ||
-                  imageWorkBusy
-                }
-                onClick={() => {
-                  if (registrationFile) void startRegistration();
-                  else if (registrationState.viewerManifest?.import_mode === "native") {
-                    setViewerSource("subject");
-                    setRegistrationOpen(false);
-                  } else openImageTask("atlas");
-                }}
+                disabled={!registrationFile || !importMode || imageWorkBusy || Boolean(spaceLibrary && spaceLibrary.spaces.length >= spaceLibrary.limit)}
+                onClick={() => { if (registrationFile) void startRegistration(); }}
               >
                 {registrationState.status === "uploading"
                   ? t("Import en cours")
                   : registrationPending || registrationState.status === "running"
                   ? t("Préparation en cours")
-                  : registrationFile ? registrationState.status === "failed" ? t("Réessayer l'import") : t("Importer l'image")
-                    : registrationState.hasViewerAssets ? registrationState.viewerManifest?.import_mode === "native" ? "Show image" : t("Ouvrir le recalage") : t("Importer l'image")}
+                  : registrationFile && registrationState.status === "failed" ? t("Réessayer l'import") : "Import native space"}
               </button>
             </footer>
+            </>}
           </section>
         </div>
       )}
@@ -2232,7 +2191,7 @@ export default function App() {
         reference={registrationState.fileName ?? "Native reference"} file={nativeDataFile} busy={imageWorkBusy}
         stopping={stoppingTasks} error={nativeDataError} progress={imageUploadProgress}
         kind={nativeDataKind} onKind={(kind) => { setNativeDataKind(kind); setNativeDataError(""); }}
-        onImage={() => { setAddDataOpen(false); setRegistrationOpen(true); }}
+        onBack={openMyData} faSource={registrationState.viewerManifest?.native?.fa?.source_file}
         onFile={(file) => { setNativeDataFile(file); setNativeDataError(""); }}
         onAdd={() => void addNativeData()}
         onClose={() => setAddDataOpen(false)} onStop={() => void stopAllTasks()} />}
@@ -2257,6 +2216,7 @@ export default function App() {
             </header>
             <div className="registration-dialog-body">
               {imageWorkflow("atlas")}
+              <button type="button" className="workflow-text-action" onClick={openMyData}><ArrowLeft size={14} />My data</button>
               {registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa ? <p role="note">A scalar reference (FA) is required for Allen registration. RGB-derived intensity is display-only.</p>
                 : registrationState.viewerManifest?.import_mode === "native" && <p role="note">Experimental FA registration. Images, RGB and tractograms stay in native space. Inspect the affine and deformed atlas before using regions for analysis.</p>}
               <div className="registration-dataset">
@@ -2281,7 +2241,7 @@ export default function App() {
               <button
                 className={subjectAnnotationsAvailable ? undefined : "is-primary"}
                 type="button"
-                disabled={imageWorkBusy || !registrationState.hasViewerAssets || (registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa)}
+                disabled={imageWorkBusy || !registrationState.hasViewerAssets || registrationState.viewerManifest?.mask_available === false || (registrationState.viewerManifest?.native?.image_kind === "rgb" && !registrationState.viewerManifest.native.fa)}
                 onClick={() => {
                   if (!subjectAnnotationsAvailable || window.confirm(t("Relancer le recalage et recalculer les régions Allen de cette image ?"))) {
                     void startAllenRegistration();
@@ -2313,7 +2273,7 @@ export default function App() {
           >
             <header className="registration-dialog-header">
               <div>
-                <h2 id="modalities-title">{t("Modalités et sessions")}</h2>
+                <h2 id="modalities-title">{t("Modalités")}</h2>
               </div>
               <button
                 aria-label={t("Fermer")}
@@ -2323,33 +2283,17 @@ export default function App() {
               >{t("×")}</button>
             </header>
             <div className="registration-dialog-body modalities-body">
+              <button type="button" className="workflow-text-action" onClick={openMyData}><ArrowLeft size={14} />My data</button>
               {imageWorkflow("modalities")}
               <div className="workflow-reference"><span>{t("Image de référence")}</span><strong>{registrationState.fileName ?? t("Aucune image importée")}</strong></div>
-              <div className="modality-task-tabs" role="tablist" aria-label={t("Import des données")}>
-                <button type="button" role="tab" id="modality-task-tab" aria-controls="modality-task-panel"
-                  aria-selected={modalityTask === "modality"} disabled={imageWorkBusy}
-                  onClick={() => setModalityTask("modality")}>{t("Importer une modalité")}</button>
-                <button type="button" role="tab" id="session-task-tab" aria-controls="session-task-panel"
-                  aria-selected={modalityTask === "session"} disabled={imageWorkBusy}
-                  onClick={() => setModalityTask("session")}>{t("Ajouter une session (RARE)")}</button>
-              </div>
-              {modalityTask === "session" ? <div role="tabpanel" id="session-task-panel" aria-labelledby="session-task-tab">
-                <SessionImport disabled={imageWorkBusy} onRegister={registerSession} />
-              </div> : <div role="tabpanel" id="modality-task-panel" aria-labelledby="modality-task-tab" className="modality-task-panel">
-              <ModalityAlignment session={modalitySession} aligned={modalityAligned}
-                disabled={imageWorkBusy}
-                onSessionChange={(session) => { setModalitySession(session); setModalityAligned(false); }}
-                onAlignedChange={setModalityAligned}
-                sessions={modalityState.sessions ?? []} selectedSessionId={selectedSessionId}
-                onSessionIdChange={(id) => { setSelectedSessionId(id); setModalityAligned(false); }}
-                onAddSession={() => setModalityTask("session")}
-                onViewSession={(session) => {
-                  setActiveModalityId(session.previewModalityId); setViewerSource("subject");
-                  setCompareSlices(true); setRegistrationQC(false); setModalitiesOpen(false);
-                }} />
-              {(modalitySession === "same" || (modalitySession === "other" && modalityState.sessions?.some((entry) => entry.id === selectedSessionId))) && <>
+              <div className="modality-task-panel">
+              <ModalityAlignment />
+              {registrationState.viewerManifest?.mask_available === false && <label className="import-image-type"><span>Data type</span>
+                <select value={modalityCreatesMask ? "brain-mask" : "image"} disabled={imageWorkBusy} onChange={(event) => setModalityCreatesMask(event.currentTarget.value === "brain-mask")}>
+                  <option value="image">Additional image</option><option value="brain-mask">T2-weighted anatomy (create brain mask)</option>
+                </select></label>}
               <section className="modality-import-panel" aria-label={t("Modalité à importer")}>
-                <label className="modality-name-field">
+                {!modalityCreatesMask && <label className="modality-name-field">
                   <span>{t("Nom de la modalité")}</span>
                   <input
                     type="text"
@@ -2359,7 +2303,7 @@ export default function App() {
                     disabled={modalityState.status === "uploading"}
                     onChange={(event) => setModalityName(event.currentTarget.value)}
                   />
-                </label>
+                </label>}
                 <label className="registration-file-picker">
                   <input
                     type="file"
@@ -2370,7 +2314,6 @@ export default function App() {
                     onChange={(event) => {
                       const file = event.currentTarget.files?.[0] ?? null;
                       setModalityFile(file);
-                      setModalityAligned(false);
                       if (file && !modalityName.trim()) {
                         setModalityName(file.name.replace(/\.nii(?:\.gz)?$/i, ""));
                       }
@@ -2382,15 +2325,14 @@ export default function App() {
                 <button
                   type="button"
                   className="modality-import-button"
-                  disabled={!registrationState.hasViewerAssets || !modalityFile || !modalityName.trim() || !modalityAlignmentConfirmed(modalitySession, modalityAligned, modalityState.sessions?.some((entry) => entry.id === selectedSessionId)) || imageWorkBusy}
+                  disabled={!registrationState.hasViewerAssets || !modalityFile || (!modalityCreatesMask && !modalityName.trim()) || imageWorkBusy}
                   onClick={() => void importModality()}
                 >
-                  {modalityState.status === "uploading" ? t("Validation en cours") : t("Importer")}
+                  {modalityState.status === "uploading" ? t("Validation en cours") : modalityCreatesMask ? "Create brain mask" : t("Importer")}
                 </button>
               </section>
               {modalityFile && <p className="modality-selected-file">{modalityFile.name}</p>}
-              </>}
-              </div>}
+              </div>
               <WorkflowStatus status={modalityState.status}
                 onStop={() => void stopAllTasks()} stopping={stoppingTasks}
                 progress={modalityUploadProgress ?? modalityState.progress}
@@ -2399,7 +2341,7 @@ export default function App() {
                     : modalityState.modalities.length > 0 ? t(`${modalityState.modalities.length} modalité${modalityState.modalities.length > 1 ? "s" : ""} disponible${modalityState.modalities.length > 1 ? "s" : ""}`)
                       : t("Aucune modalité complémentaire")}
                 message={modalityState.message} />
-              {modalityTask === "modality" && modalityState.modalities.length > 0 && <div className="modality-list">
+              {modalityState.modalities.length > 0 && <div className="modality-list">
                 {modalityState.modalities.map((modality) => (
                   <article className="modality-row" key={modality.id}>
                     <div className="modality-row-heading">
@@ -2756,7 +2698,7 @@ export default function App() {
         </div>
       )}
       {dissectionActive && dissectionSeries ? <Suspense fallback={<p role="status">Loading surface viewer…</p>}>
-        <DissectionViewer series={dissectionSeries} cameraViews={cameraViews} resetRevision={cameraResetRevision}
+        <DissectionViewer key={`${dissectionSeries.id}:${dissectionSeries.revision}`} series={dissectionSeries} format={dissectionFormat} initialStage={dissectionInitialStage} cameraViews={cameraViews} resetRevision={cameraResetRevision}
           onCenter={() => setCameraResetRevision((current) => current + 1)} collapsed={sidebarCollapsed} onCollapse={() => setSidebarCollapsed((current) => !current)} />
       </Suspense> : viewerSource === "subject" && registrationState.viewerManifest?.native
         ? <Suspense fallback={<p role="status">Loading image…</p>}>
@@ -2793,17 +2735,21 @@ export default function App() {
             {!sidebarCollapsed && (
               <div className="viewer-sidebar-content">
                 <ViewerDisplayControls mode={slice3DMode}
+                  brainAvailable={viewerSource !== "subject" || importedManifest?.mask_available !== false}
                   onModeChange={(mode) => { setHoveredRegionId(null); setSlice3DMode(mode); }}
                   direction={clipDirection} onDirectionChange={(direction) => { setHoveredRegionId(null); setClipDirection(direction); }}
                   sideLabels={{ negative: retainedSideLabel(activePlane, "negative", viewerSource), positive: retainedSideLabel(activePlane, "positive", viewerSource) }}
                   opacity={brainOpacity} onOpacityChange={setBrainOpacity}
                   opacityVisible={experimentExplorerActive || connectivityVisible || slice3DMode === "clip" || hasRegionSelection} />
                 {viewerSource === "subject" && !subjectAnnotationsAvailable && <section className="subject-next-action">
-                  <strong>{t("Régions Allen")}</strong>
+                  <strong>{importedManifest?.mask_available === false ? "Brain mask" : t("Régions Allen")}</strong>
                   <span>{allenRegistrationState.status === "running" ? t("Recalage en cours")
-                    : allenRegistrationState.status === "failed" ? t("Recalage interrompu") : t("Non calculées")}</span>
-                  <button type="button" onClick={() => openImageTask("atlas")}>
-                    {allenRegistrationState.status === "running" ? t("Suivre le recalage") : t("Gérer le recalage")}
+                    : importedManifest?.mask_available === false ? "Not available" : allenRegistrationState.status === "failed" ? t("Recalage interrompu") : t("Non calculées")}</span>
+                  <button type="button" onClick={() => {
+                    if (importedManifest?.mask_available === false) { setModalityCreatesMask(true); openImageTask("modalities"); }
+                    else openImageTask("atlas");
+                  }}>
+                    {importedManifest?.mask_available === false ? "Add T2 anatomical image" : allenRegistrationState.status === "running" ? t("Suivre le recalage") : t("Gérer le recalage")}
                   </button>
                 </section>}
                 {regionSidebar}
@@ -3042,12 +2988,15 @@ export default function App() {
                 <span>{t("Volume")}</span>
                 <select
                   value={activeModalityId ?? "rare"}
+                  title={activeModalityId
+                    ? modalityState.modalities.find((modality) => modality.id === activeModalityId)?.name
+                    : registrationState.fileName ? `${registrationState.fileName} (reference)` : "Reference"}
                   onChange={(event) => {
                     const value = event.currentTarget.value;
                     setActiveModalityId(value === "rare" ? null : value);
                   }}
                 >
-                  <option value="rare">{t("RARE")}</option>
+                  <option value="rare">{registrationState.fileName ? `${registrationState.fileName} (reference)` : "Reference"}</option>
                   {modalityState.modalities.map((modality) => (
                     <option value={modality.id} key={modality.id}>{modality.name}</option>
                   ))}
@@ -3099,6 +3048,7 @@ export default function App() {
             projectionVisible={projectionVisible}
             showAllenRegionColors={showAllenRegionColors}
             showBrainOnly={showBrainOnly}
+            brainMaskAvailable={viewerSource !== "subject" || importedManifest?.mask_available !== false}
             showImportedAnnotations={showImportedAnnotations}
             showImportedMask={showImportedMask}
             sliceResolution={sliceResolution}
@@ -3129,6 +3079,7 @@ export default function App() {
             onShowImportedMaskChange={setShowImportedMask}
           />
           <SliceComparison
+            referenceName={registrationState.fileName}
             orientation={viewerSource === "allen" ? activePlane : undefined}
             zoomEnabled
             viewerSource={viewerSource}

@@ -11,6 +11,7 @@ import { Canvas, type ThreeEvent, useThree } from "@react-three/fiber";
 import { Environment, useGLTF } from "@react-three/drei";
 import { SRGBColorSpace, type Vector3 } from "three";
 import ViewerOrbitControls, { type CameraViewStore } from "./ViewerOrbitControls";
+import ViewerPerformanceProbe from "./ViewerPerformanceProbe";
 
 import ConnectivityVolume from "./ConnectivityVolume";
 import { connectivityCutMask } from "./cutSurfaceMask";
@@ -542,7 +543,7 @@ function AtlasScene({
             index={sliceIndex}
             plane={activePlane}
             resolution={sliceResolution}
-            visible={slice3DMode === "plane"}
+            visible={slice3DMode === "plane" && (source !== "subject" || importedManifest?.mask_available !== false)}
           />
           <Suspense fallback={null}>
             {slice3DMode === "clip" && (
@@ -570,7 +571,7 @@ function AtlasScene({
             scale={0.001}
           >
             {source === "subject" ? (
-              <SubjectBrainMesh
+              importedManifest?.mask_available !== false && <SubjectBrainMesh
                 baseOpacity={baseOpacity}
                 clipEnabled={slice3DMode === "clip"}
                 clippingPlane={clippingPlane}
@@ -671,6 +672,7 @@ function AtlasScene({
         </group>
         <Environment preset="studio" environmentIntensity={0.35} />
       </Suspense>
+      <ViewerPerformanceProbe view={source === "allen" ? "allen" : "native"} />
       <ViewerOrbitControls source={source} views={cameraViews} resetRevision={cameraResetRevision}
         revision={source === "subject" ? subjectRevision ?? "" : ""} />
     </Canvas>

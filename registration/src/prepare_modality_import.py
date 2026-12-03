@@ -65,6 +65,15 @@ def load_scalar(path: Path) -> nib.Nifti1Image:
         image = nib.Nifti1Image(data, image.affine, image.header)
     if len(image.shape) != 3:
         raise ValueError(f"Volume NIfTI 3D attendu, dimensions reçues : {image.shape}")
+    factor = {"meter": 1000, "micron": .001, "mm": 1, "unknown": 1}[image.header.get_xyzt_units()[0]]
+    if factor != 1:
+        affine = image.affine.copy()
+        affine[:3] *= factor
+        values = np.asarray(image.dataobj)
+        header = image.header.copy()
+        header.set_data_dtype(values.dtype)
+        image = nib.Nifti1Image(values, affine, header)
+        image.header.set_xyzt_units("mm")
     if not np.all(np.isfinite(image.affine)) or abs(np.linalg.det(image.affine[:3, :3])) < 1e-9:
         raise ValueError("Géométrie NIfTI invalide ou singulière")
     return image
@@ -93,23 +102,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Valide une modalité par rapport à la RARE")
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--reference", type=Path, required=True)
-    parser.add_argument("--mask", type=Path, required=True)
+    parser.add_argument("--mask", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--source-name", required=True)
-    parser.add_argument("--session-dir", type=Path)
     args = parser.parse_args()
 
     source = load_scalar(args.input)
     original_source = source
     reference = load_scalar(args.reference)
-    mask_image = load_scalar(args.mask)
-    if args.session_dir:
-        from register_session import apply_session_transform
-        args.output.mkdir(parents=True, exist_ok=True)
-        transformed = args.output / "session_in_reference.nii.gz"
-        apply_session_transform(args.input, args.reference, args.session_dir, transformed)
-        source = load_scalar(transformed)
+    mask_image = load_scalar(args.mask) if args.mask else None
     same_grid = source.shape == reference.shape and np.allclose(
         source.affine, reference.affine, rtol=1e-5, atol=1e-4
     )
@@ -134,14 +136,13 @@ def main() -> None:
         )
         geometry_status = "resampled"
 
-    if args.session_dir:
-        geometry_status = "registered"
-
     if reindex is None:
         nib.save(prepared, prepared_path)
     data = np.asarray(prepared.dataobj, dtype=np.float32)
-    mask_reindex = matching_reindex(mask_image, reference)
-    if mask_reindex is not None:
+    mask_reindex = matching_reindex(mask_image, reference) if mask_image is not None else None
+    if mask_image is None:
+        mask = np.ones(reference.shape, dtype=bool)
+    elif mask_reindex is not None:
         mask = nib.orientations.apply_orientation(np.asarray(mask_image.dataobj) > 0.5, mask_reindex)
     else:
         prepared_mask = resample_from_to(mask_image, (reference.shape, reference.affine), order=0)
@@ -173,8 +174,8 @@ def main() -> None:
         "spacing_mm": [float(value) for value in prepared.header.get_zooms()[:3]],
         "source_shape": [int(value) for value in original_source.shape],
         "source_spacing_mm": [float(value) for value in original_source.header.get_zooms()[:3]],
-        "session_id": args.session_dir.name if args.session_dir else None,
-        "alignment_method": "session-rigid" if args.session_dir else "user-confirmed",
+        "alignment_method": "assumed-reference-aligned",
+        "brain_mask_available": mask_image is not None,
         "finite_voxels": int(finite.size),
         "nonzero_voxels": int(nonzero.size),
         "value_range": [float(np.min(measured)), float(np.max(measured))],

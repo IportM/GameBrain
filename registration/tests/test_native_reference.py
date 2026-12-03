@@ -103,6 +103,8 @@ class NativeReferenceTest(unittest.TestCase):
             prepare_modality_import.main()
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual(manifest["geometry_status"], "compatible")
+        self.assertEqual(manifest["alignment_method"], "assumed-reference-aligned")
+        self.assertNotIn("session_id", manifest)
         self.assertEqual(manifest["value_range"], [-8, 6.75])
         self.assertTrue(np.fromfile(output / "brain-mask.uint8", np.uint8).all())
         np.testing.assert_array_equal(np.asarray(nib.load(output / "prepared.nii.gz").dataobj), self.raw * .25 - 8)

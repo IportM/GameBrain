@@ -26,9 +26,10 @@ test("selected RGB can be added and progress still exposes Stop", () => {
   assert.match(busy, /disabled="">Add RGB/);
 });
 
-test("My data links back to Image and supports a separate tractogram attachment", () => {
-  const html = render({ kind: "tractogram", onImage() {}, onKind() {} });
-  for (const label of ["My data", "Image", "Tractogram (.trk)", "Choose tractogram", "Add tractogram"]) assert.ok(html.includes(label));
+test("the attachment form returns to My data without offering reference replacement", () => {
+  const html = render({ kind: "tractogram", onBack() {}, onKind() {} });
+  for (const label of ["My data", "Reference image", "Tractogram (.trk)", "Choose tractogram", "Add tractogram"]) assert.ok(html.includes(label));
+  assert.doesNotMatch(html, /role="tab"|Replace reference/);
   assert.match(html, /accept="\.trk"/);
   assert.doesNotMatch(html, /Choose RGB image/);
 });

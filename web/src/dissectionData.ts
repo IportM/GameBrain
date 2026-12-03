@@ -2,8 +2,13 @@ export type DissectionAsset = {
   stage: string; name: string; source_file: string; triangles: number; vertices: number;
   bounds: [[number, number, number], [number, number, number]];
   texture_size: [number, number]; texture_sha256: string; bytes: number; model_url: string;
+  obj?: { model_url: string; material_url: string; texture_url: string; bytes: number };
 };
-export type DissectionStage = DissectionAsset & { preview?: DissectionAsset; boundary_url?: string; closure_url?: string };
+export type DissectionStage = DissectionAsset & {
+  preview?: DissectionAsset; boundary_url?: string; closure_url?: string;
+  closure_model_bytes?: number;
+  boundary_model_bytes?: number;
+};
 export type DissectionSeries = { id: string; revision: string; stages: DissectionStage[] };
 
 export function dissectionFrame(stages: Pick<DissectionStage, "bounds">[]) {

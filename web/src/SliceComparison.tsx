@@ -12,11 +12,12 @@ import { modalitySliceUrl, subjectSlice3DUrl, subjectSliceUrl } from "./viewerUr
 type SliceElement = ReactElement<ComponentProps<typeof InteractiveSlice>>;
 type Settings = { min: number; max: number; palette: ModalityPalette; inverted: boolean };
 
-function ComparisonPane({ children, modalities, initialId, revision }: {
+function ComparisonPane({ children, modalities, initialId, revision, referenceName }: {
   children: SliceElement;
   modalities: ModalityRecord[];
   initialId: string | null;
   revision: string | null;
+  referenceName?: string | null;
 }) {
   const { t } = useI18n();
   const [selectedId, setSelectedId] = useState(initialId);
@@ -26,7 +27,7 @@ function ComparisonPane({ children, modalities, initialId, revision }: {
   const [attempt, setAttempt] = useState(0);
   const modality = modalities.find((entry) => entry.id === selectedId) ?? null;
   const { plane, index, modalityBrainOnly } = children.props;
-  const key = modality ? `${modality.id}:${plane}:${index}` : null;
+  const key = modality ? `${modality.id}:${plane}:${index}:${revision ?? ""}` : null;
   const current = modality ? settings[modality.id] ?? {
     min: modality.percentiles[0], max: modality.percentiles[1], palette: "gray", inverted: false,
   } : null;
@@ -36,13 +37,13 @@ function ComparisonPane({ children, modalities, initialId, revision }: {
     if (!modality || !key) return;
     let cancelled = false;
     setFailure(null);
-    void loadModalitySlice(modality.id, plane, index).then((data) => {
+    void loadModalitySlice(modality.id, plane, index, revision ?? "").then((data) => {
       if (!cancelled) setLoaded({ key, data });
     }).catch(() => {
       if (!cancelled) setFailure(key);
     });
     return () => { cancelled = true; };
-  }, [modality?.id, key, plane, index, attempt]);
+  }, [modality?.id, key, plane, index, attempt, revision]);
 
   function update(patch: Partial<Settings>) {
     if (modality && current) setSettings((previous) => ({
@@ -51,13 +52,14 @@ function ComparisonPane({ children, modalities, initialId, revision }: {
   }
 
   const loading = modality !== null && data === null;
+  const referenceLabel = referenceName ? `${referenceName} (reference)` : "Reference";
   return (
-    <section className="comparison-pane" aria-label={modality?.name ?? "RARE"}>
+    <section className="comparison-pane" aria-label={modality?.name ?? referenceLabel}>
       <div className="comparison-pane-controls">
         <label className="comparison-volume">
           <span>{t("Volume")}</span>
-          <select value={modality?.id ?? "rare"} onChange={(event) => setSelectedId(event.target.value === "rare" ? null : event.target.value)}>
-            <option value="rare">RARE</option>
+          <select title={modality?.name ?? referenceLabel} value={modality?.id ?? "rare"} onChange={(event) => setSelectedId(event.target.value === "rare" ? null : event.target.value)}>
+            <option value="rare">{referenceLabel}</option>
             {modalities.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
           </select>
         </label>
@@ -103,12 +105,13 @@ function ComparisonPane({ children, modalities, initialId, revision }: {
   );
 }
 
-export default function SliceComparison({ enabled, children, modalities, activeId, revision, className, onWheel, qcEnabled = false, qcRevision = null, zoomEnabled = false, orientation, viewerSource = "subject" }: {
+export default function SliceComparison({ enabled, children, modalities, activeId, revision, referenceName, className, onWheel, qcEnabled = false, qcRevision = null, zoomEnabled = false, orientation, viewerSource = "subject" }: {
   enabled: boolean;
   children: SliceElement;
   modalities: ModalityRecord[];
   activeId: string | null;
   revision: string | null;
+  referenceName?: string | null;
   className: string;
   onWheel: WheelEventHandler<HTMLDivElement>;
   qcEnabled?: boolean;
@@ -122,7 +125,7 @@ export default function SliceComparison({ enabled, children, modalities, activeI
     brainMaskSrc={zoomEnabled && viewerSource === "subject" ? subjectSlice3DUrl(children.props.plane, children.props.index, revision) : undefined}
     brainMaskData={viewerSource === "subject" ? children.props.modalitySliceData : undefined}>{children}</SliceViewport>;
   return <div className="slice-comparison" onWheel={onWheel}>
-    <ComparisonPane key={`left:${revision}`} modalities={modalities} initialId={null} revision={revision}>{children}</ComparisonPane>
-    <ComparisonPane key={`right:${revision}:${activeId}`} modalities={modalities} initialId={activeId ?? modalities[0]?.id ?? null} revision={revision}>{children}</ComparisonPane>
+    <ComparisonPane key={`left:${revision}`} modalities={modalities} initialId={null} revision={revision} referenceName={referenceName}>{children}</ComparisonPane>
+    <ComparisonPane key={`right:${revision}:${activeId}`} modalities={modalities} initialId={activeId ?? modalities[0]?.id ?? null} revision={revision} referenceName={referenceName}>{children}</ComparisonPane>
   </div>;
 }

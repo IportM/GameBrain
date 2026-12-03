@@ -1,5 +1,6 @@
 import { nearestAllenSliceIndex, type SlicePlane, type SliceResolution } from "./atlas";
 import type { ConnectivityManifest, ConnectivityState } from "./data";
+import { scopedSpaceAsset } from "./nativeSpaceContext";
 
 function paddedSliceIndex(index: number) {
   return index.toString().padStart(3, "0");
@@ -11,7 +12,7 @@ function revisionQuery(revision: string | null) {
 
 export function subjectSliceUrl(plane: SlicePlane, index: number, revision: string | null) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/import/viewer/slices/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/import/viewer/slices/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`);
 }
 
 export function modalitySliceUrl(
@@ -22,22 +23,22 @@ export function modalitySliceUrl(
 ) {
   const paddedIndex = paddedSliceIndex(index);
   const folder = masked ? "slices-masked" : "slices";
-  return `/api/modalities/${encodeURIComponent(modalityId)}/${folder}/${plane}/${plane}-${paddedIndex}.webp`;
+  return scopedSpaceAsset(`/api/modalities/${encodeURIComponent(modalityId)}/${folder}/${plane}/${plane}-${paddedIndex}.webp`);
 }
 
 export function subjectSlice3DUrl(plane: SlicePlane, index: number, revision: string | null) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/import/viewer/slices-3d/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/import/viewer/slices-3d/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`);
 }
 
 export function subjectMaskOutlineUrl(plane: SlicePlane, index: number, revision: string | null) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/import/viewer/mask-outline/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/import/viewer/mask-outline/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenMaskUrl(plane: SlicePlane, index: number, revision: string | null) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/allen-registration/viewer/masks/${plane}/${plane}-${paddedIndex}.png?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/masks/${plane}/${plane}-${paddedIndex}.png?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenOutlineUrl(
@@ -46,7 +47,7 @@ export function subjectAllenOutlineUrl(
   revision: string | null,
 ) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/allen-registration/viewer/outlines/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/outlines/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenDetailedMaskUrl(
@@ -55,7 +56,7 @@ export function subjectAllenDetailedMaskUrl(
   revision: string | null,
 ) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/allen-registration/viewer/detailed-masks/${plane}/${plane}-${paddedIndex}.png?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/detailed-masks/${plane}/${plane}-${paddedIndex}.png?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenDetailedOutlineUrl(
@@ -64,20 +65,20 @@ export function subjectAllenDetailedOutlineUrl(
   revision: string | null,
 ) {
   const paddedIndex = paddedSliceIndex(index);
-  return `/api/allen-registration/viewer/detailed-outlines/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/detailed-outlines/${plane}/${plane}-${paddedIndex}.webp?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenRegionUrl(regionId: number, revision: string | null) {
-  return `/api/allen-registration/viewer/regions/${regionId}.glb?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/regions/${regionId}.glb?v=${revisionQuery(revision)}`);
 }
 
 export function subjectAllenDetailedRegionUrl(regionId: number, revision: string | null) {
-  return `/api/allen-registration/viewer/detailed-regions/${regionId}.glb?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/detailed-regions/${regionId}.glb?v=${revisionQuery(revision)}`);
 }
 
 export function nativeRegionMeshUrl(regionId: number, revision: string, hemisphere: "left" | "right" | "both" = "both") {
   const suffix = hemisphere === "both" ? "" : `-${hemisphere}`;
-  return `/api/allen-registration/viewer/detailed-regions/${regionId}${suffix}.glb?v=${revisionQuery(revision)}`;
+  return scopedSpaceAsset(`/api/allen-registration/viewer/detailed-regions/${regionId}${suffix}.glb?v=${revisionQuery(revision)}`);
 }
 
 export function connectivityOverlayUrl(
@@ -117,7 +118,7 @@ export function nativeConnectivityOverlayUrl(
   const extension = manifest?.overlay_format ?? "webp";
   // A client-only fragment distinguishes legacy pixels in the decoded-slice cache.
   const orientation = plane === "sagittal" && !manifest?.overlay_orientation ? "#flip-x" : "";
-  return `/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}${orientation}`;
+  return scopedSpaceAsset(`/api/connectivity/native-viewer/overlays/${layer}/${plane}/${plane}-${paddedIndex}.${extension}?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}${orientation}`);
 }
 
 export function nativeConnectivityVolumeUrl(
@@ -126,5 +127,5 @@ export function nativeConnectivityVolumeUrl(
   experimentId: number | null,
   nativeRevision: string | null,
 ) {
-  return `/api/connectivity/native-viewer/volumes/${layer}.bin?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}`;
+  return scopedSpaceAsset(`/api/connectivity/native-viewer/volumes/${layer}.bin?experiment=${experimentId}&v=${revisionQuery(revision)}&native=${revisionQuery(nativeRevision)}`);
 }

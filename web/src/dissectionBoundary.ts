@@ -5,10 +5,14 @@ export type BoundaryReport = { stage: string; candidates: BoundaryCandidate[] };
 export type ClosureSurface = { candidate_id: number; positions: number[]; indices: number[] };
 export type VisualClosure = { stage: string; surfaces: ClosureSurface[] };
 
+export function visibleBoundaryCandidates(candidates: BoundaryCandidate[], index: number) {
+  return index === -1 ? candidates : candidates[index] ? [candidates[index]] : [];
+}
+
 export function readVisualClosure(value: unknown, stage: DissectionStage): VisualClosure {
   const report = value as Record<string, unknown> | null;
   if (!report || report.version !== 1 || report.kind !== "visual-closure" || report.display_only !== true
-    || report.stage !== stage.stage || report.model_bytes !== stage.bytes || report.texture_sha256 !== stage.texture_sha256) throw new Error("Visual closure does not match this model.");
+    || report.stage !== stage.stage || report.model_bytes !== (stage.closure_model_bytes ?? stage.bytes) || report.texture_sha256 !== stage.texture_sha256) throw new Error("Visual closure does not match this model.");
   if (!Array.isArray(report.surfaces) || !report.surfaces.length || report.surfaces.length > 64) throw new Error("Invalid closure surfaces.");
   let vertices = 0, indices = 0;
   const ids = new Set<number>();
@@ -27,7 +31,7 @@ export function readVisualClosure(value: unknown, stage: DissectionStage): Visua
 
 export function readBoundaryReport(value: unknown, stage: DissectionStage): BoundaryReport {
   const report = value as Record<string, unknown> | null;
-  if (!report || report.version !== 1 || report.filled !== false || report.stage !== stage.stage || report.model_bytes !== stage.bytes || report.texture_sha256 !== stage.texture_sha256) {
+  if (!report || report.version !== 1 || report.filled !== false || report.stage !== stage.stage || report.model_bytes !== (stage.boundary_model_bytes ?? stage.bytes) || report.texture_sha256 !== stage.texture_sha256) {
     throw new Error("Boundary report does not match this model. Run the boundary inspection again.");
   }
   if (!Array.isArray(report.candidates) || report.candidates.length > 64) throw new Error("Invalid boundary candidates.");

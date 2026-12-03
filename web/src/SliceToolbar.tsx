@@ -17,6 +17,7 @@ import type { ModalityPalette } from "./modalityVolume";
 import { sampleDensityLabel, thresholdDensityDescription, thresholdDensityLabel } from "./connectivityDensity";
 
 type SliceToolbarProps = {
+  brainMaskAvailable?: boolean;
   inspectionMode?: boolean;
   onExploreExperiments: () => void;
   onReturnToExperiment: () => void;
@@ -62,6 +63,7 @@ type SliceToolbarProps = {
 };
 
 function SliceToolbarComponent({
+  brainMaskAvailable = true,
   inspectionMode = false,
   onExploreExperiments,
   onReturnToExperiment,
@@ -146,7 +148,9 @@ function SliceToolbarComponent({
             <label>
               <input
                 type="checkbox"
-                checked={showBrainOnly}
+                checked={brainMaskAvailable && showBrainOnly}
+                disabled={!brainMaskAvailable}
+                title={!brainMaskAvailable ? "No brain mask available" : undefined}
                 onChange={(event) => onShowBrainOnlyChange(event.currentTarget.checked)}
               />
               <span className="layer-color is-brain" aria-hidden="true" />
@@ -158,7 +162,9 @@ function SliceToolbarComponent({
             <label>
               <input
                 type="checkbox"
-                checked={showImportedMask}
+                checked={brainMaskAvailable && showImportedMask}
+                disabled={!brainMaskAvailable}
+                title={!brainMaskAvailable ? "No brain mask available" : undefined}
                 onChange={(event) => onShowImportedMaskChange(event.currentTarget.checked)}
               />
               <span className="layer-color is-mask" aria-hidden="true" />

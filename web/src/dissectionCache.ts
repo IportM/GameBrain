@@ -1,7 +1,8 @@
 import { estimatedDissectionBytes, type DissectionStage } from "./dissectionData";
 
 export function createDissectionCache<T>(load: (stage: DissectionStage, signal: AbortSignal, progress: (bytes: number) => void) => Promise<T>,
-  dispose: (value: T) => void, budget = 1.5 * 1024 ** 3, maxEntries = 3) {
+  dispose: (value: T) => void, budget = 1.5 * 1024 ** 3, maxEntries = 3,
+  estimate = estimatedDissectionBytes) {
   type Entry = { controller: AbortController; users: number; bytes: number; loaded: number; retired: boolean;
     listeners: Set<(bytes: number) => void>; value?: T; promise: Promise<T> };
   const entries = new Map<string, Entry>();
@@ -19,17 +20,18 @@ export function createDissectionCache<T>(load: (stage: DissectionStage, signal: 
     }
   };
   return {
+    has(stage: DissectionStage) { return entries.has(stage.stage); },
     peek(stage: DissectionStage) { return entries.get(stage.stage)?.value; },
     canPrefetchSeries(stages: DissectionStage[]) {
-      return stages.length <= maxEntries && stages.reduce((sum, stage) => sum + estimatedDissectionBytes(stage), 0) <= budget;
+      return stages.length <= maxEntries && stages.reduce((sum, stage) => sum + estimate(stage), 0) <= budget;
     },
     canPrefetch(active: DissectionStage, next: DissectionStage) {
-      return estimatedDissectionBytes(active) + estimatedDissectionBytes(next) <= budget;
+      return maxEntries > 1 && estimate(active) + estimate(next) <= budget;
     },
     retain(stage: DissectionStage, progress: (bytes: number) => void = () => {}) {
       let entry = entries.get(stage.stage);
       if (!entry) {
-        const created: Entry = { controller: new AbortController(), users: 0, bytes: estimatedDissectionBytes(stage), loaded: 0,
+        const created: Entry = { controller: new AbortController(), users: 0, bytes: estimate(stage), loaded: 0,
           retired: false, listeners: new Set(), promise: Promise.resolve(undefined as T) };
         created.promise = queue.then(async () => {
           if (created.controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");

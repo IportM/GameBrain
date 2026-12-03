@@ -8,7 +8,9 @@
     "doctor": "node scripts/setup.mjs --check",
     "test:connectivity": "node --experimental-strip-types --test tests/connectivity-*.test.mjs",
     "test:dissection": "node --test tests/dissection-*.test.mjs",
-    "test:ui": "node --test tests/image-workflow.test.mjs tests/localization.test.mjs tests/slice-comparison.test.mjs tests/modality-alignment.test.mjs tests/environment.test.mjs tests/scene-geometry.test.mjs tests/region-mesh-performance.test.mjs tests/region-sidebar.test.mjs tests/native-region-geometry.test.mjs tests/native-region-picking.test.mjs tests/native-slice-rendering.test.mjs tests/native-clipping.test.mjs tests/native-tract-slice.test.mjs tests/native-transparency.test.mjs tests/viewer-controls.test.mjs",
+    "test:workspace": "node --test tests/my-data.test.mjs tests/add-native-data.test.mjs tests/viewer-performance.test.mjs tests/native-spaces.test.mjs",
+    "test:ui-layout": "node --test tests/interface-layout.test.mjs tests/native-space-browser.test.mjs",
+    "test:ui": "node --test tests/image-workflow.test.mjs tests/task-failure.test.mjs tests/failure-recovery-browser.test.mjs tests/localization.test.mjs tests/slice-comparison.test.mjs tests/modality-alignment.test.mjs tests/environment.test.mjs tests/scene-geometry.test.mjs tests/region-mesh-performance.test.mjs tests/region-sidebar.test.mjs tests/native-region-geometry.test.mjs tests/native-region-picking.test.mjs tests/native-slice-rendering.test.mjs tests/native-clipping.test.mjs tests/native-tract-slice.test.mjs tests/native-transparency.test.mjs tests/viewer-controls.test.mjs",
     "update:experiments": "node --experimental-strip-types scripts/update-experiments.mjs",
     "dev": "vite",
     "build": "tsc -b && vite build"

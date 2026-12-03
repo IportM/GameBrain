@@ -43,6 +43,30 @@ def working_reference(source: Path, output: Path) -> Path:
     return output
 
 
+def millimetre_reference(source: Path, output: Path) -> Path:
+    image = nib.load(source)
+    factor = {"meter": 1000, "micron": .001, "mm": 1, "unknown": 1}[image.header.get_xyzt_units()[0]]
+    if factor == 1:
+        return source
+    proxy = image.dataobj
+    raw = proxy.get_unscaled() if hasattr(proxy, "get_unscaled") else np.asarray(proxy)
+    affine = image.affine.copy()
+    affine[:3] *= factor
+    result = type(image)(raw, affine, image.header.copy())
+    result.header.set_xyzt_units("mm")
+    for getter, setter in ((image.get_qform, result.set_qform), (image.get_sform, result.set_sform)):
+        form, code = getter(coded=True)
+        if form is not None:
+            form = form.copy(); form[:3] *= factor
+        setter(form, int(code))
+    if hasattr(proxy, "get_unscaled"):
+        result.header.set_slope_inter(proxy.slope, proxy.inter)
+    temporary = output.with_name("reference-mm.nii.gz")
+    nib.save(result, temporary)
+    temporary.replace(output)
+    return output
+
+
 def matching_reindex(source, reference):
     """Return the axis change only if voxel centres already coincide in world space."""
     transform = ornt_transform(io_orientation(source.affine), io_orientation(reference.affine))

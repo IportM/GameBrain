@@ -2,6 +2,7 @@ import { useEffect, useRef, type ComponentRef } from "react";
 import { useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import { MOUSE } from "three";
+import { saveSpaceSetting } from "./nativeSpaceContext";
 
 type CameraView = { position: [number, number, number]; target: [number, number, number]; revision: string };
 export type CameraViewStore = Record<string, CameraView | null>;
@@ -33,5 +34,6 @@ export default function ViewerOrbitControls({ source, views, resetRevision, revi
       if (!controls.current) return;
       views.current[source] = { position: camera.position.toArray() as [number, number, number],
         target: controls.current.target.toArray() as [number, number, number], revision };
+      saveSpaceSetting("cameraViews", views.current);
     }} />;
 }
