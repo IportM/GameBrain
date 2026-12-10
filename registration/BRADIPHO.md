@@ -1,5 +1,36 @@
 # BraDiPho Reference Specimens
 
+## Automatic Installation
+
+Normal installations run `pnpm run setup`, which installs the scientific environment and then downloads the
+prepared 01/02 reference data. To download data only after updating the repository, run `pnpm install` followed by
+`pnpm run download:data` from `web/`. This command uses Node.js, not Python, and reuses checksum-valid local files.
+It downloads pinned, checksum-verified archives from the `bradipho-data-v1` GitHub Release in `IportM/GameBrain`.
+Approximate size: 5.61 GiB compressed / 11.5 GiB installed. Keep at least 15 GB free for data and temporary extraction,
+in addition to scientific dependencies. Reload the site after installation.
+
+Downloads and extraction use bounded streams. Archive names, destination paths, file sizes and SHA256 hashes are
+validated before publication. Installation refuses symlinks/junctions, unexpected entries and concurrent installers.
+It only writes built-in `Bradipho/prepared/spc-01` and `spc-02` files; personal images, meshes and calculations are
+not deleted. Interruptions can be retried per archive. If a process was forcibly killed, remove the indicated stale
+install lock only after confirming no installer is running. `doctor` does not download data.
+
+The sections below describe manual preparation for data maintainers, not a requirement for ordinary users.
+
+### Data Release Maintenance
+
+`registration/src/package_bradipho_data.py` assembles prepared files plus the distributed licence/notice files into
+ZIP parts under `.tmp-registration/bradipho-data-v1/`, generating the pinned file/archive index in
+`web/data/bradipho-v1.json`. No source meshes are imported or converted by packaging. Existing source archives,
+personal data, environments and raw-source duplicates are not packaged. AG redistribution permission was confirmed
+by the publisher; original third-party notices remain included unchanged.
+
+`node web/scripts/publish-data.mjs --check-auth` is read-only. Publication requires the explicit `--publish` flag,
+GitHub write permission via the existing Git credential or GH_TOKEN, and a public repository. Credentials are never
+written into the dataset, index or logs. All files upload into a draft release before it is published. Reruns reuse
+verified uploaded assets; conflicting names or manifests are rejected rather than overwritten. Update the release
+version and tracked index for later dataset changes; the initial release must remain immutable for existing clones.
+
 ## Specimen 02 (Left Hemisphere)
 
 Extract `spc-02_hem-L_epo-all_dissection.zip` and `spc-02_hem-L_tractography.zip` under `Bradipho/`;

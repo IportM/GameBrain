@@ -6,6 +6,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "doctor": "node scripts/setup.mjs --check",
+    "download:data": "node scripts/download-data.mjs",
     "prepare:bradipho": "node scripts/prepare-bradipho.mjs",
     "test:connectivity": "node --experimental-strip-types --test tests/connectivity-*.test.mjs",
     "test:dissection": "node --test tests/dissection-*.test.mjs",
@@ -19,6 +20,7 @@
   "dependencies": {
     "@react-three/drei": "^10.7.3",
     "@react-three/fiber": "^9.3.0",
+    "fflate": "0.8.3",
     "lucide-react": "^1.72.0",
     "react": "^19.1.1",
     "react-dom": "^19.1.1",

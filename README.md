@@ -4,7 +4,7 @@
 
 - Git et [Node.js LTS](https://nodejs.org/en/download) (22.12 minimum, avec npm).
 - Python **3.12 en 64 bits**. Sur Mac Intel : macOS 15 minimum.
-- Internet pour l'installation et les expériences Allen.
+- Internet et environ **15 Go libres** pour les données BraDiPho 01/02, en plus des bibliothèques.
 
 Inutile d'installer pnpm séparément : les commandes utilisent `npx`.
 Sous Linux, prévoir aussi le support `venv` de Python 3.12 et `libgomp1` (Debian/Ubuntu).
@@ -34,8 +34,16 @@ npx --yes pnpm@10 run setup
 npx --yes pnpm@10 run doctor
 ```
 
-Par défaut, `setup` crée l'environnement Python du projet et installe les bibliothèques nécessaires.
+`setup` installe les bibliothèques et télécharge les spécimens BraDiPho 01 et 02.
+Les fichiers déjà valides sont réutilisés. Le premier téléchargement peut être long.
 Si une commande échoue, conserver son erreur et ne pas passer à la suivante.
+
+Après un `git pull`, pour récupérer uniquement les données, sans réinstaller Python :
+
+```bash
+npx --yes pnpm@10 install
+npx --yes pnpm@10 run download:data
+```
 
 ## 3. Lancement
 
