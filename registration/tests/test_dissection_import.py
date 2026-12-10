@@ -1,5 +1,6 @@
 import contextlib
 import io
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -81,6 +82,65 @@ class DissectionImportTests(unittest.TestCase):
             self.assertEqual((root / "prepared/model.glb").read_bytes(), data)
             metadata = json.loads((root / "prepared/manifest.json").read_text())
             np.testing.assert_allclose(metadata["bounds"], mesh.bounds)
+
+    def test_batch_selects_one_mesh_with_shared_sidecars_and_preserves_every_source(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            obj = self.obj(source)
+            (source / "second.obj").write_bytes(obj.read_bytes())
+            glb = trimesh.Scene(trimesh.creation.box()).export(file_type="glb")
+            (source / "third.glb").write_bytes(glb)
+            originals = {path.name: path.read_bytes() for path in source.iterdir()}
+            for name, stage in [("mesh.obj", "01"), ("second.obj", "02"), ("third.glb", "03")]:
+                import_bundle(source, root / stage, stage, name)
+                metadata = json.loads((root / stage / "manifest.json").read_text())
+                self.assertEqual(metadata["stage"], stage)
+                self.assertEqual(metadata["source_file"], name)
+            self.assertEqual((root / "03/model.glb").read_bytes(), glb)
+            for name, data in originals.items():
+                self.assertEqual((source / name).read_bytes(), data)
+            for name in ["../outside.obj", "photo.png", "absent.obj"]:
+                with self.assertRaises(ValueError):
+                    import_bundle(source, root / "invalid", "04", name)
+
+    @unittest.skipUnless(all(importlib.util.find_spec(name) for name in ("shapely", "mapbox_earcut", "networkx")), "Install dissection dependencies")
+    def test_import_generates_separate_cosmetic_caps_without_editing_the_glb(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            mesh = trimesh.creation.box()
+            mesh.update_faces(mesh.face_normals[:, 2] < .9)
+            data = trimesh.Scene(mesh).export(file_type="glb")
+            (source / "open.glb").write_bytes(data)
+            output = root / "prepared"
+            import_bundle(source, output, "08", visual_closure=True)
+            self.assertEqual((output / "model.glb").read_bytes(), data)
+            self.assertEqual((source / "open.glb").read_bytes(), data)
+            metadata = json.loads((output / "manifest.json").read_text())
+            self.assertEqual(metadata["visual_closure"]["status"], "prepared")
+            self.assertEqual(metadata["visual_closure"]["closed"], 1)
+            closure = json.loads((output / "closure.json").read_text())
+            self.assertTrue(closure["display_only"])
+            self.assertEqual(closure["model_bytes"], len(data))
+            self.assertEqual(len(closure["surfaces"][0]["indices"]), 6)
+            boundary = json.loads((output / "boundary.json").read_text())
+            self.assertEqual(boundary["components"], 1)
+
+    def test_optional_closure_failure_keeps_the_imported_model_usable(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(directory)
+            source = root / "source"
+            source.mkdir()
+            data = trimesh.Scene(trimesh.creation.box()).export(file_type="glb")
+            (source / "mesh.glb").write_bytes(data)
+            with patch.dict(sys.modules, {"prepare_dissection_all_closures": None}):
+                import_bundle(source, root / "prepared", "02", visual_closure=True)
+            self.assertEqual((root / "prepared/model.glb").read_bytes(), data)
+            metadata = json.loads((root / "prepared/manifest.json").read_text())
+            self.assertEqual(metadata["visual_closure"]["status"], "failed")
 
     def test_wall_clock_report_keeps_completed_and_failed_stages_without_swallowing_errors(self):
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()):

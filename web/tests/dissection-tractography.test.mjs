@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { PassThrough } from "node:stream";
+import { compiledModule } from "./render-module.mjs";
+const { serveBradiphoTractography } = await import(compiledModule(new URL("../server/bradiphoTractography.ts", import.meta.url)));
+const { validDissectionBundle, canSelectBundle, selectBundleCollection, bundleForQuality, bundlePreviewWithinSource } = await import(compiledModule(new URL("../src/dissectionTractography.ts", import.meta.url)));
+const bundle = { preparation_version: 1, specimen: "bradipho-01", collection: "HCP842", bundle: "AF", source_file: "spc-01_hem-R_HCP842_tractography_AF.ply", source_sha256: "a".repeat(64),
+  bytes: 4, vertices: 3, triangles: 1, bounds: [[1, 2, 3], [4, 5, 6]], coordinates: "source-unchanged", colors: "srgb8", geometry: "triangle-surface", units: "unspecified" };
+test("bundle metadata and conservative memory bounds", () => {
+  assert.equal(validDissectionBundle(bundle), true);
+  assert.equal(validDissectionBundle({...bundle,specimen:"bradipho-02",source_file:"spc-02_hem-L_HCP842_tractography_AF.ply"}),true);
+  assert.equal(validDissectionBundle({...bundle,specimen:"bradipho-02"}),false,"Specimen 02 must not borrow a right-hemisphere source");
+  for (const patch of [{collection:"../bad"}, {bundle:".."}, {bytes:513*1024**2}, {vertices:0}, {triangles:NaN}, {bounds:[[4,5,6],[1,2,3]]}, {colors:"palette"}, {geometry:"streamlines"}]) assert.equal(validDissectionBundle({...bundle,...patch}),false);
+  assert.equal(canSelectBundle([],bundle),true);
+  assert.equal(canSelectBundle([bundle,bundle],bundle),true,"A third lightweight bundle is allowed");
+  assert.equal(canSelectBundle(Array(41).fill(bundle),bundle),true,"There is no fixed bundle-count limit");
+  const largest={...bundle,vertices:9163914,triangles:9123640};
+  assert.equal(canSelectBundle([],largest),true);
+  assert.equal(canSelectBundle([largest],largest),false);
+  const middle={...bundle,bundle:"AR",vertices:3_500_000,triangles:3_500_000};
+  assert.equal(canSelectBundle([largest],middle),false);
+  const retained=(largest.vertices*24+largest.triangles*12);
+  assert.equal(canSelectBundle([largest],middle,{"HCP842/AF":retained}),true,"Count compacted resident arrays before adding another bundle");
+  assert.equal(canSelectBundle([largest],middle,{"HCP842/AF":NaN}),false);
+});
+test("show/hide all is collection-scoped and preserves the memory budget",()=>{
+  const second={...bundle,bundle:"AR"},other={...bundle,collection:"SCIL"};
+  const all=selectBundleCollection([bundle,second,other],["SCIL/AF"],"HCP842",true);
+  assert.deepEqual(new Set(all.selected),new Set(["HCP842/AF","HCP842/AR","SCIL/AF"]));
+  assert.equal(all.skipped,0);
+  assert.deepEqual(selectBundleCollection([bundle,second,other],all.selected,"HCP842",false).selected,["SCIL/AF"]);
+  assert.deepEqual(selectBundleCollection([bundle,second,other],all.selected,"HCP842",true),all);
+  const big={...bundle,vertices:9163914,triangles:9123640};
+  const limited=selectBundleCollection([big,{...big,bundle:"AR"}],[],"HCP842",true);
+  assert.equal(limited.selected.length,1);assert.equal(limited.skipped,1);
+});
+test("previews are explicit and use their own geometry size and URL",()=>{
+  const full={...bundle,vertices:9_000_000,triangles:9_000_000,model_url:"/full.glb"};
+  const preview={bytes:4,vertices:360000,triangles:120000,bounds:bundle.bounds,target_triangles:120000,
+    source_sha256:bundle.source_sha256,simplified:true,method:"quadric-edge-collapse",visual_only:true,model_url:"/preview.glb"};
+  assert.equal(validDissectionBundle({...full,preview}),true);
+  assert.equal(bundlePreviewWithinSource({...full,preview}),true);
+  assert.equal(bundlePreviewWithinSource({...full,preview:{...preview,bounds:[[-100,-100,-100],[100,100,100]]}}),false,"A decimator's out-of-bounds vertices must never be shown as an aligned preview");
+  assert.equal(validDissectionBundle({...full,preview:{...preview,algorithm_version:3}}),true);
+  for(const patch of [{source_sha256:"b".repeat(64)},{visual_only:false},{triangles:10000000},{simplified:false},{bounds:[[1,2,3],[-1,-2,-3]]}]) assert.equal(validDissectionBundle({...full,preview:{...preview,...patch}}),false);
+  const lite=bundleForQuality({...full,preview},"preview");
+  assert.equal(lite.triangles,120000);assert.equal(lite.model_url,"/preview.glb");assert.equal(lite.display_quality,"preview");
+  assert.equal(bundleForQuality({...full,preview},"full").model_url,"/full.glb");
+  assert.equal(bundleForQuality(full,"preview").display_quality,"full");
+  const collection=Array.from({length:13},(_,i)=>({...lite,bundle:`B${i}`}));
+  const all=selectBundleCollection(collection,[],"HCP842",true);
+  assert.equal(all.selected.length,13);assert.equal(all.skipped,0,"Thirteen bounded navigation previews fit the unchanged budget");
+});
+test("only complete source bundle surfaces are advertised and streamed", async(t)=>{
+  const root=mkdtempSync(join(tmpdir(),"gb-bundles-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true,maxRetries:5}));
+  const folder=join(root,"Bradipho/prepared/spc-01/tractography/HCP842/AF");
+  mkdirSync(folder,{recursive:true});writeFileSync(join(folder,"manifest.json"),JSON.stringify(bundle));writeFileSync(join(folder,"model.glb"),"test");
+  const get=async(url,method="GET")=>{
+    const response=new PassThrough(),chunks=[],headers={};response.statusCode=200;response.setHeader=(k,v)=>headers[k]=v;
+    response.on("data",b=>chunks.push(Buffer.from(b)));
+    const done=new Promise((resolve,reject)=>{response.once("finish",resolve);response.once("error",reject)});
+    assert.equal(serveBradiphoTractography({url,method},response,root),true);await done;
+    return {status:response.statusCode,headers,body:Buffer.concat(chunks).toString()};
+  };
+  const prefix="/api/dissection/reference/bradipho-01/tractography";
+  const catalog=JSON.parse((await get(prefix)).body);assert.equal(catalog.bundles.length,1);
+  assert.equal((await get(catalog.bundles[0].model_url)).body,"test");
+  const leftFolder=join(root,"Bradipho/prepared/spc-02/tractography/HCP842/AF");
+  mkdirSync(leftFolder,{recursive:true});writeFileSync(join(leftFolder,"model.glb"),"left");
+  writeFileSync(join(leftFolder,"manifest.json"),JSON.stringify({...bundle,specimen:"bradipho-02",source_file:"spc-02_hem-L_HCP842_tractography_AF.ply"}));
+  const leftPrefix=prefix.replace("bradipho-01","bradipho-02");
+  const leftCatalog=JSON.parse((await get(leftPrefix)).body);
+  assert.equal((await get(leftCatalog.bundles[0].model_url)).body,"left");
+  writeFileSync(join(leftFolder,"manifest.json"),JSON.stringify(bundle));
+  assert.equal((await get(leftPrefix+"/HCP842/AF/model.glb")).status,404);
+  for(const path of ["/../AF/model.glb","/HCP842/../model.glb","/AG/AF/model.glb","/HCP842/AF/source.ply"]){const r=await get(prefix+path);assert.equal(r.status,404);assert.match(r.headers["Content-Type"],/application\/json/)}
+  assert.equal((await get(prefix,"POST")).status,405);
+  const preview={bytes:4,vertices:3,triangles:1,bounds:bundle.bounds,target_triangles:100,source_sha256:bundle.source_sha256,simplified:false,method:"quadric-edge-collapse",visual_only:true};
+  writeFileSync(join(folder,"manifest.json"),JSON.stringify({...bundle,preview}));
+  writeFileSync(join(folder,"preview.glb"),"lite");
+  const withPreview=JSON.parse((await get(prefix)).body).bundles[0];
+  assert.equal((await get(withPreview.preview.model_url)).body,"lite");
+  assert.equal((await get(withPreview.model_url)).body,"test");
+  writeFileSync(join(folder,"manifest.json"),JSON.stringify({...bundle,preview:{...preview,bounds:[[-100,-100,-100],[100,100,100]]}}));
+  assert.equal(JSON.parse((await get(prefix)).body).bundles[0].preview,undefined,"Unsafe preview bounds must fall back to the intact full model");
+  assert.equal((await get(prefix+"/HCP842/AF/preview.glb")).status,404);
+  writeFileSync(join(folder,"manifest.json"),JSON.stringify({...bundle,preview}));
+  writeFileSync(join(folder,"preview.glb"),"bad");
+  assert.equal(JSON.parse((await get(prefix)).body).bundles[0].preview,undefined,"Incomplete preview must not hide intact full geometry");
+  assert.equal((await get(prefix+"/HCP842/AF/preview.glb")).status,404);
+  writeFileSync(join(folder,"model.glb"),"bad");assert.equal(JSON.parse((await get(prefix)).body).bundles.length,0);
+});

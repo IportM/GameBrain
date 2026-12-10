@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Canvas, useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { BufferGeometry, DoubleSide, Float32BufferAttribute, Mesh, Texture, type Group, type Material } from "three";
-import { ChevronLeft, ChevronRight, RotateCcw } from "lucide-react";
+import { ChevronLeft, ChevronRight, RotateCcw, WandSparkles } from "lucide-react";
 import { dissectionFrame, type DissectionStage, type DissectionSeries } from "./dissectionData";
 import { createDissectionCache } from "./dissectionCache";
 import { readBoundaryReport, readVisualClosure, visibleBoundaryCandidates, type BoundaryCandidate, type BoundaryReport, type ClosureSurface, type VisualClosure } from "./dissectionBoundary";
@@ -10,10 +10,12 @@ import { ViewerAdvancedControls, ViewerSidebarHeader } from "./ViewerControls";
 import ViewerOrbitControls, { type CameraViewStore } from "./ViewerOrbitControls";
 import ViewerPerformanceProbe from "./ViewerPerformanceProbe";
 import { measureViewerLoad } from "./viewerPerformance";
-import { loadDissectionObj } from "./dissectionObjLoader";
-import { estimatedObjBytes, objCachePolicy } from "./dissectionObjGeometry";
 import { describeTaskFailure } from "./taskFailure";
 import "./dissectionViewer.css";
+import { useDissectionAnnotations, DissectionAnnotationSidebar, DissectionAnnotationOverlay, DissectionAnnotationTooltip } from "./DissectionAnnotationLayers";
+import { annotationAtSurface } from "./dissectionAnnotations";
+import { useDissectionTractography, DissectionTractographyToolbar, DissectionTractographyOverlay } from "./DissectionTractographyLayers";
+import { bradiphoSpecimen } from "./bradiphoSpecimens";
 
 function dispose(scene: Group) {
   const materials = new Set<Material>(), textures = new Set<Texture>();
@@ -31,9 +33,6 @@ function dispose(scene: Group) {
 
 const loadStage = (stage: DissectionStage, signal: AbortSignal, progress: (bytes: number) => void) =>
   measureViewerLoad(stage.model_url.endsWith("preview.glb") ? "dissection-preview" : "dissection-full", () => loadStageData(stage, signal, progress));
-
-const loadObjStage = (stage: DissectionStage, signal: AbortSignal, progress: (bytes: number) => void) =>
-  measureViewerLoad(stage.obj?.model_url.endsWith("preview.obj") ? "dissection-obj-preview" : "dissection-obj", () => loadDissectionObj(stage, signal, progress));
 
 async function loadStageData(stage: DissectionStage, signal: AbortSignal, progress: (bytes: number) => void) {
   const response = await fetch(stage.model_url, { signal });
@@ -81,11 +80,11 @@ function BoundaryOutline({ candidate, center }: { candidate: BoundaryCandidate; 
   </lineSegments>;
 }
 
-function ClosureCap({ surface, center }: { surface: ClosureSurface; center: [number, number, number] }) {
+function ClosureCap({ surface, center, color }: { surface: ClosureSurface; center: [number, number, number]; color: string }) {
   const geometry = useMemo(() => new BufferGeometry().setAttribute("position", new Float32BufferAttribute(surface.positions, 3)).setIndex(surface.indices), [surface]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   return <mesh geometry={geometry} position={[-center[0], -center[1], -center[2]]}>
-    <meshBasicMaterial color="#929e9e" side={DoubleSide} toneMapped={false} />
+    <meshBasicMaterial color={color} side={DoubleSide} toneMapped={false} />
   </mesh>;
 }
 
@@ -94,20 +93,25 @@ function DissectionFailure({ error, onRetry, preview = false }: { error: string;
   return <div className="dissection-failure">
     <strong>{failure.summary}</strong>
     <p>{preview ? "The navigation preview is still available. " : ""}{failure.guidance}</p>
-    <button type="button" className="workflow-text-action" onClick={onRetry}><RotateCcw size={14} />{preview ? "Retry full quality" : "Retry stage"}</button>
+    <button type="button" className="workflow-text-action" onClick={onRetry}><RotateCcw size={14} />{preview ? "Retry full quality" : "Retry epoch"}</button>
     <details className="workflow-logs"><summary>Technical log</summary><pre>{error}</pre></details>
   </div>;
 }
 
-export default function DissectionViewer({ series, format = "glb", initialStage, cameraViews, resetRevision, onCenter, collapsed, onCollapse }: {
-  format?: "glb" | "obj";
+export default function DissectionViewer({ series, initialStage, cameraViews, resetRevision, onCenter, collapsed, onCollapse, closureColor = "#929e9e", onClosureColor, onPrepareClosure, busy = false, specimenControls, onEpochChange }: {
   series: DissectionSeries; cameraViews: { current: CameraViewStore }; resetRevision: number; onCenter: () => void;
   initialStage?: string;
+  specimenControls?: ReactNode; onEpochChange?: (stage: string) => void;
   collapsed: boolean; onCollapse: () => void;
+  closureColor?: string; onClosureColor?: (color: string) => void; onPrepareClosure?: () => Promise<void>; busy?: boolean;
 }) {
   const [stageIndex, setStageIndex] = useState(() => Math.max(0, series.stages.findIndex((stage) => stage.stage === initialStage)));
   const selectedIndex = Math.min(stageIndex, series.stages.length - 1);
   const pilot = series.stages[selectedIndex];
+  const annotationGesture = useRef({ down: false, dragged: false, x: 0, y: 0, button: 0 });
+  const annotations = useDissectionAnnotations(series.id, pilot.stage, annotationGesture);
+  const tractography = useDissectionTractography(series.id);
+  useEffect(() => { onEpochChange?.(pilot.stage); }, [pilot.stage, onEpochChange]);
   const [, refreshResources] = useState(0);
   const [retry, setRetry] = useState(0);
   const [loadedBytes, setLoadedBytes] = useState(0);
@@ -121,21 +125,27 @@ export default function DissectionViewer({ series, format = "glb", initialStage,
   const [closureVisible, setClosureVisible] = useState(true);
   const [closure, setClosure] = useState<VisualClosure | null>(null);
   const [closureError, setClosureError] = useState("");
+  const [preparingClosure, setPreparingClosure] = useState(false);
   const candidates = boundaryReport?.stage === pilot.stage ? boundaryReport.candidates : [];
   const boundaries = visibleBoundaryCandidates(candidates, boundaryIndex);
   const { center, extent } = useMemo(() => dissectionFrame(series.stages), [series]);
-  const objPolicy = useMemo(() => objCachePolicy((navigator as Navigator & { deviceMemory?: number }).deviceMemory), []);
-  const cache = useMemo(() => format === "obj"
-    ? createDissectionCache(loadObjStage, dispose, objPolicy.budget, objPolicy.entries, estimatedObjBytes)
-    : createDissectionCache(loadStage, dispose), [series, format, objPolicy]);
-  const previews = useMemo(() => format === "obj"
-    ? createDissectionCache(loadObjStage, dispose, 640 * 1024 ** 2, 16, estimatedObjBytes)
-    : createDissectionCache(loadStage, dispose, 512 * 1024 ** 2, 16), [series, format]);
-  const previewAssets = useMemo(() => series.stages.flatMap((stage) => stage.preview && (format === "glb" || stage.preview.obj) ? [stage.preview] : []), [series, format]);
+  const cache = useMemo(() => createDissectionCache(loadStage, dispose), [series]);
+  const previews = useMemo(() => createDissectionCache(loadStage, dispose, 512 * 1024 ** 2, 16), [series]);
+  const previewAssets = useMemo(() => series.stages.flatMap((stage) => stage.preview ? [stage.preview] : []), [series]);
   const fullScene = cache.peek(pilot);
-  const preview = format === "glb" || pilot.preview?.obj ? pilot.preview : undefined;
-  const totalBytes = format === "obj" ? pilot.obj?.bytes ?? 0 : pilot.bytes;
+  const preview = pilot.preview;
+  const totalBytes = pilot.bytes;
   const scene = fullScene ?? (preview ? previews.peek(preview) : undefined);
+  useEffect(() => {
+    if (!scene || !annotations.data) return;
+    const originals = new Map<Mesh, Mesh["raycast"]>();
+    scene.traverse((object) => {
+      if (!(object instanceof Mesh)) return;
+      const original = object.raycast; originals.set(object, original);
+      object.raycast = (raycaster, intersections) => { if (!(annotationGesture.current.down && annotationGesture.current.dragged)) original.call(object, raycaster, intersections); };
+    });
+    return () => { originals.forEach((original, object) => { object.raycast = original; }); };
+  }, [scene, annotations.data]);
   const displayed = fullScene ? pilot : preview ?? pilot;
   const defaultPosition = useMemo<[number, number, number]>(() => [extent * 1.1, -extent * 1.3, extent * .9], [extent]);
   useEffect(() => () => { cache.clear(); previews.clear(); }, [cache, previews]);
@@ -211,12 +221,12 @@ export default function DissectionViewer({ series, format = "glb", initialStage,
   }, [previews, previewAssets]);
   useEffect(() => {
     // Warm navigation before spending bandwidth on full-quality neighbours.
-    if (!fullScene || readyStages < previewAssets.length || (format === "obj" && !objPolicy.prefetch)) return;
+    if (!fullScene || readyStages < previewAssets.length) return;
     let cancelled = false;
     let release: (() => void) | undefined;
     const candidates = [series.stages[selectedIndex + 1], series.stages[selectedIndex - 1]]
-      .filter((stage) => stage && (format !== "obj" || stage.obj) && cache.canPrefetch(pilot, stage))
-      .slice(0, format === "obj" ? 1 : 2);
+      .filter((stage) => stage && cache.canPrefetch(pilot, stage))
+      .slice(0, 2);
     const timer = window.setTimeout(() => {
     void (async () => {
       for (const stage of candidates) {
@@ -230,26 +240,38 @@ export default function DissectionViewer({ series, format = "glb", initialStage,
         finally { lease.release(); }
       }
     })();
-    }, format === "obj" ? 1200 : 0);
+    }, 0);
     return () => { cancelled = true; window.clearTimeout(timer); queueMicrotask(() => release?.()); };
-  }, [cache, fullScene, pilot, series, selectedIndex, readyStages, format, objPolicy, previewAssets]);
+  }, [cache, fullScene, pilot, series, selectedIndex, readyStages, previewAssets]);
   return <section className={`viewer dissection-viewer${collapsed ? " is-sidebar-collapsed" : ""}`} aria-label="Dissection surface in 3D">
     <aside className="viewer-sidebar" aria-label="3D view settings">
       <ViewerSidebarHeader collapsed={collapsed} onToggle={onCollapse} onCenter={onCenter} />
       {!collapsed && <div className="viewer-sidebar-content">
         <section className="sidebar-section dissection-summary">
           <p className="sidebar-section-title">Display</p>
-          <strong>Stage {pilot.stage}</strong>
-          <p className="dissection-source">{format.toUpperCase()} · {fullScene ? "Full resolution" : preview ? "Navigation preview" : "Original source"}</p>
-          {pilot.closure_url && <label className="dissection-closure-toggle" title="Display-only closure of approved contours; not reconstructed anatomical tissue."><input type="checkbox" checked={closureVisible} onChange={(event) => setClosureVisible(event.currentTarget.checked)} />Visual closure</label>}
+          <strong>Epoch {pilot.stage}</strong>
+          {series.name && <p className="dissection-source">{series.name}</p>}
+          {series.attribution && <p className="dissection-attribution"><a href={series.attribution.url} target="_blank" rel="noreferrer">{series.attribution.label}</a><br />
+            <a href={series.attribution.licenseUrl} target="_blank" rel="noreferrer">{series.attribution.license}</a><br />Display format converted; source coordinates retained.</p>}
+          <p className="dissection-source">{fullScene ? "Full resolution" : preview ? "Navigation preview" : "Loading surface"}</p>
+          {pilot.closure_url && <label className="dissection-closure-toggle" title="Cosmetic caps only, not reconstructed tissue. Inspect before use."><input type="checkbox" checked={closureVisible} onChange={(event) => setClosureVisible(event.currentTarget.checked)} />Visual closure</label>}
+          {pilot.closure_url && onClosureColor && <label className="dissection-closure-color">Closure color<input type="color" aria-label="Visual closure color" value={closureColor} onChange={(event) => onClosureColor(event.currentTarget.value)} /></label>}
+          {onPrepareClosure && <button type="button" className="global-reset-button dissection-fill-button" title="Fill openings across all epochs. Existing visual closures are preserved; original meshes stay unchanged." disabled={busy || preparingClosure || series.stages.every((stage) => Boolean(stage.closure_url))} onClick={() => {
+            setPreparingClosure(true); setClosureError("");
+            void onPrepareClosure().catch((failure) => setClosureError(failure instanceof Error ? failure.message : "Could not prepare visual closure.")).finally(() => setPreparingClosure(false));
+          }}><WandSparkles size={14} aria-hidden="true" />{preparingClosure ? "Starting…" : "Fill all epochs"}</button>}
+          {pilot.visual_closure?.status === "partial" && <p role="status">Some openings could not be closed. Review the contours.</p>}
+          {pilot.visual_closure?.status === "none" && <p role="status">No fillable opening found.</p>}
+          {pilot.visual_closure?.status === "failed" && <p role="status">Visual closure preparation failed. See the import log.</p>}
           {closureError && <p role="alert">{closureError}</p>}
         </section>
+        {bradiphoSpecimen(series.id) && <DissectionAnnotationSidebar state={annotations} />}
         <ViewerAdvancedControls>
         <section className="sidebar-section dissection-summary">
           <p className="dissection-source" title={pilot.source_file}>{pilot.source_file}</p>
           <dl><dt>Triangles</dt><dd>{displayed.triangles.toLocaleString("en-GB")}</dd>
             <dt>Geometry</dt><dd>{fullScene ? "Full resolution" : "Navigation preview"}</dd><dt>Texture</dt><dd>{displayed.texture_size.join(" × ")} px</dd>
-            <dt>JPEG</dt><dd>{fullScene ? "Original" : "Reduced preview"}</dd><dt>Scale</dt><dd>Unspecified</dd></dl>
+            <dt>Texture quality</dt><dd>{fullScene ? "Original" : "Reduced preview"}</dd><dt>Scale</dt><dd>Unspecified</dd></dl>
         </section>
         {pilot.boundary_url && <section className="sidebar-section dissection-boundary-controls">
           {pilot.boundary_url && <label title="Inspection only. Contour is visible through the surface."><input type="checkbox" checked={inspectBoundary} onChange={(event) => setInspectBoundary(event.currentTarget.checked)} />Inspect open boundaries</label>}
@@ -268,29 +290,41 @@ export default function DissectionViewer({ series, format = "glb", initialStage,
     </aside>
     <div className="dissection-scene">
       <div className="dissection-stage-controls">
-        <div className="dissection-stage-heading"><label htmlFor="dissection-stage">Dissection stage</label><span>{format.toUpperCase()} · {readyStages} / {previewAssets.length} previews ready</span><output htmlFor="dissection-stage">{pilot.stage}</output></div>
+        {specimenControls && <div className="dissection-specimen-bar">{specimenControls}</div>}
+        <div className="dissection-stage-heading"><label htmlFor="dissection-stage">Dissection epoch</label><span>{readyStages} / {previewAssets.length} previews ready</span><output htmlFor="dissection-stage">{pilot.stage}</output></div>
         <div className="dissection-stage-slider">
-          <button type="button" className="tool-icon-button" title="Previous stage" aria-label="Previous dissection stage" disabled={selectedIndex === 0} onClick={() => setStageIndex(selectedIndex - 1)}><ChevronLeft size={16} /></button>
+          <button type="button" className="tool-icon-button" title="Previous epoch" aria-label="Previous dissection epoch" disabled={selectedIndex === 0} onClick={() => setStageIndex(selectedIndex - 1)}><ChevronLeft size={16} /></button>
           <input id="dissection-stage" className="viewer-range" type="range" min={0} max={series.stages.length - 1} step={1} value={selectedIndex}
-            disabled={series.stages.length < 2} aria-valuetext={`Stage ${pilot.stage}`}
+            disabled={series.stages.length < 2} aria-valuetext={`Epoch ${pilot.stage}`}
             style={{ "--range-progress": `${selectedIndex / Math.max(1, series.stages.length - 1) * 100}%` } as CSSProperties}
             onChange={(event) => setStageIndex(event.currentTarget.valueAsNumber)} />
-          <button type="button" className="tool-icon-button" title="Next stage" aria-label="Next dissection stage" disabled={selectedIndex === series.stages.length - 1} onClick={() => setStageIndex(selectedIndex + 1)}><ChevronRight size={16} /></button>
+          <button type="button" className="tool-icon-button" title="Next epoch" aria-label="Next dissection epoch" disabled={selectedIndex === series.stages.length - 1} onClick={() => setStageIndex(selectedIndex + 1)}><ChevronRight size={16} /></button>
         </div>
         <div className="dissection-stage-ticks" aria-hidden="true">{series.stages.map((stage, index) => <span key={stage.stage}
           style={{ "--tick-position": `${index / Math.max(1, series.stages.length - 1) * 100}%` } as CSSProperties}>{stage.stage}</span>)}</div>
+        {bradiphoSpecimen(series.id) && <DissectionTractographyToolbar state={tractography} />}
       </div>
-      <div className="dissection-canvas">
-      <Canvas frameloop="demand" dpr={[1, 1.5]} onCreated={({ gl }) => setTextureLimit(gl.capabilities.maxTextureSize)} camera={{ position: defaultPosition, up: [0, 0, 1], near: extent / 1000, far: extent * 20, fov: 40 }}>
+      <div className="dissection-canvas"
+        onPointerDownCapture={(event) => { annotationGesture.current = { down: true, dragged: false, x: event.clientX, y: event.clientY, button: event.button }; }}
+        onPointerMoveCapture={(event) => { annotationGesture.current.down = event.buttons !== 0; if (event.buttons && Math.hypot(event.clientX - annotationGesture.current.x, event.clientY - annotationGesture.current.y) > 4) annotationGesture.current.dragged = true; }}
+        onPointerUpCapture={(event) => { annotationGesture.current.down = false; if (Math.hypot(event.clientX - annotationGesture.current.x, event.clientY - annotationGesture.current.y) > 4) annotationGesture.current.dragged = true; }}
+        onPointerCancelCapture={() => { annotationGesture.current.down = false; annotationGesture.current.dragged = true; }} onPointerLeave={() => annotations.setHovered(null)}>
+      <Canvas frameloop="demand" dpr={[1, 1.5]} onCreated={({ gl }) => setTextureLimit(gl.capabilities.maxTextureSize)} camera={{ position: defaultPosition, up: [0, 0, 1], near: extent / 1000, far: extent * 20, fov: 40 }}
+        onPointerMissed={() => { if (!annotationGesture.current.dragged && annotationGesture.current.button === 0) annotations.select(null); }}>
         <ViewerPerformanceProbe view="dissection" />
-        {scene && <DissectionSurface scene={scene} center={center} />}
-        {scene && closureVisible && closure?.stage === pilot.stage && closure.surfaces.map((surface) => <ClosureCap key={surface.candidate_id} surface={surface} center={center} />)}
+        {scene && !annotations.isolated && <group onPointerMove={annotations.data ? (event) => { if (!event.buttons) { event.stopPropagation(); annotations.setHovered(annotations.data?.mode === "surface" ? annotationAtSurface(event.intersections, event.distance, extent * 1e-6) : null); } } : undefined}
+          onClick={annotations.data ? (event) => { if (!annotationGesture.current.dragged && annotationGesture.current.button === 0) { event.stopPropagation(); annotations.select(annotations.data?.mode === "surface" ? annotationAtSurface(event.intersections, event.distance, extent * 1e-6) : null, event.shiftKey); } } : undefined}>
+          <DissectionSurface scene={scene} center={center} />
+          {closureVisible && closure?.stage === pilot.stage && closure.surfaces.map((surface) => <ClosureCap key={surface.candidate_id} surface={surface} center={center} color={closureColor} />)}
+        </group>}
+        {scene && <DissectionAnnotationOverlay state={annotations} center={center} extent={extent} gesture={annotationGesture} />}
+        <DissectionTractographyOverlay state={tractography} center={center} />
         {scene && inspectBoundary && boundaries.map((boundary) => <BoundaryOutline key={boundary.id} candidate={boundary} center={center} />)}
         <ViewerOrbitControls source={`dissection:${series.id}`} views={cameraViews} resetRevision={resetRevision}
           revision={series.revision} defaultPosition={defaultPosition} minDistance={extent / 20} maxDistance={extent * 10} enableDamping={false} />
       </Canvas>
       {!scene && <div className="dissection-status" role={error ? "alert" : "status"}>
-        {error ? <DissectionFailure error={error} onRetry={() => setRetry((value) => value + 1)} /> : (loadedBytes === totalBytes ? `Preparing stage ${pilot.stage}…` : `Loading stage ${pilot.stage}…`)}
+        {error ? <DissectionFailure error={error} onRetry={() => setRetry((value) => value + 1)} /> : (loadedBytes === totalBytes ? `Preparing epoch ${pilot.stage}…` : `Loading epoch ${pilot.stage}…`)}
         {!error && loadedBytes < totalBytes && <progress value={loadedBytes} max={totalBytes} aria-label="Dissection download" />}
       </div>}
       {scene && !fullScene && <div className="dissection-quality" role={error ? "alert" : "status"}>
@@ -300,6 +334,7 @@ export default function DissectionViewer({ series, format = "glb", initialStage,
         Original texture exceeds this GPU's {textureLimit} px limit. Full texture resolution is unavailable on this device.
       </div>}
       </div>
+      <DissectionAnnotationTooltip state={annotations} />
     </div>
   </section>;
 }

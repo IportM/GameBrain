@@ -29,8 +29,8 @@ export function describeTaskFailure(message: string, logs: string[] = []): TaskF
   if (/Upload expired|Upload is unavailable|Incomplete upload|download is incomplete|size changed/i.test(detail)) {
     return { kind: "incomplete", summary: "The file transfer is incomplete or has expired.", guidance: "Retry the transfer. If it fails again, choose the source files again." };
   }
-  if (/already exists|Choose another stage/i.test(message)) {
-    return { kind: "duplicate", summary: message, guidance: "Choose a different stage number; the existing stage will not be overwritten." };
+  if (/already exists|Choose another (?:stage|epoch)/i.test(message)) {
+    return { kind: "duplicate", summary: message, guidance: "Choose a different epoch number; the existing epoch will not be overwritten." };
   }
   if (/does not match|mismatch|incompatible|g[ée]om[ée]tries incompatibles/i.test(detail)) {
     return { kind: "mismatch", summary: "These data do not match the expected image or model.", guidance: "Check that the files belong to the same dataset and that any required alignment has been completed." };

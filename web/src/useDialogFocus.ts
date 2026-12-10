@@ -12,6 +12,8 @@ export function useDialogFocus(titleId: string | null, onClose: () => void) {
     controls()[0]?.focus();
     const keyboard = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("[data-guided-help]")) return;
+      if (document.querySelector("[data-help-menu]")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();

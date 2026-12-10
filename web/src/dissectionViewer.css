@@ -22,8 +22,39 @@
 .dissection-boundary-controls select { min-width: 0; width: 100%; }
 .dissection-boundary-controls p { margin: 0; overflow-wrap: anywhere; }
 .dissection-closure-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dissection-fill-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 34px; margin-top: 8px; }
+.dissection-fill-button:disabled { opacity: .5; cursor: default; }
 .dissection-quality:has(.dissection-failure) { right: 16px; max-width: 430px; max-height: 55%; overflow: auto; }
 .dissection-status:has(.dissection-failure) { max-height: 65%; overflow: auto; }
 .dissection-failure { min-width: 0; overflow-wrap: anywhere; }
 .dissection-failure p { margin: 6px 0; line-height: 1.5; color: var(--ui-muted); }
 .dissection-failure .workflow-logs { margin: 10px 0 0; }
+.dissection-specimen-bar { display: flex; align-items: center; gap: 12px; min-width: 0; margin-bottom: 10px; }
+.dissection-specimen-choice { display: flex; flex: 0 1 350px; align-items: center; gap: 10px; min-width: 0; max-width: 100%; font-size: 12px; }
+.dissection-specimen-choice select { flex: 1; width: 0; max-width: 280px; min-width: 0; padding: 6px 8px; border: 1px solid var(--ui-border); border-radius: 4px; background: #151a1e; color: #eef2ef; font: inherit; }
+.dissection-attribution { font-size: 11px; line-height: 1.5; color: var(--ui-muted); overflow-wrap: anywhere; }
+.dissection-attribution a { color: #91c9d6; }
+.dissection-viewer .viewer-sidebar-content { overflow-y: auto; }
+.dissection-atlas-choice { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+.dissection-atlas-choice select { flex: 1; width: 0; min-width: 0; padding: 6px; background: #151a1e; color: #eef2ef; border: 1px solid var(--ui-border); border-radius: 4px; font: inherit; }
+.dissection-annotations input[type="search"] { min-width: 0; width: 100%; padding: 7px; background: #151a1e; color: #eef2ef; border: 1px solid var(--ui-border); border-radius: 4px; }
+.dissection-annotation-opacity { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; font-size: 12px; }
+.dissection-annotation-opacity input { grid-column: 1 / -1; width: 100%; }
+.dissection-region-list { display: flex; min-height: 160px; height: min(30dvh, 300px); overflow: hidden; }
+.dissection-region-list .region-tree-shell { flex: 1; min-height: 0; }
+.dissection-annotation-selection { display: grid; gap: 7px; min-height: 76px; font-size: 12px; }
+.dissection-annotation-selection span { color: var(--ui-muted); overflow-wrap: anywhere; }
+.dissection-bundle-toolbar { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--ui-border); min-width: 0; }
+.dissection-bundle-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.dissection-bundle-heading label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.dissection-bundle-heading small, .dissection-bundle-toolbar > small { color: var(--ui-muted); font-weight: normal; }
+.dissection-bundle-heading select { max-width: 120px; padding: 5px 8px; background: #151a1e; color: #ecf1f4; border: 1px solid var(--ui-border); border-radius: 4px; font: inherit; }
+.dissection-bundle-heading > strong { font-size: 12px; }
+.dissection-bundle-heading > strong small { margin-left: 6px; }
+.dissection-bundle-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 90px; min-height: 30px; font-size: 12px; }
+.dissection-bundle-opacity input { width: 100px; }
+.dissection-bundle-opacity output { width: 32px; text-align: right; }
+.dissection-bundle-list { display: flex; flex-wrap: wrap; gap: 6px 16px; max-height: 100px; overflow-y: auto; padding: 8px 6px 8px 0; scrollbar-width: thin; }
+.dissection-bundle-list label { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.dissection-bundle-toolbar > small { display: inline-block; margin-right: 12px; font-size: 11px; }
+.dissection-bundle-toolbar p { margin: 4px 0; font-size: 12px; color: #ffb1b1; }

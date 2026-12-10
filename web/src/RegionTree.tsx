@@ -6,6 +6,8 @@ import type { DetailedAnnotationStructure } from "./detailedAnnotations";
 import type { Hemisphere, SelectedRegion } from "./regionSelection";
 
 type RegionTreeProps = {
+  label?: string; identifierLabel?: string;
+  colorHint?: string;
   onHover: (structure: DetailedAnnotationStructure | null, hemisphere?: Hemisphere) => void;
   onSelect: (structure: DetailedAnnotationStructure, additive?: boolean, hemisphere?: Hemisphere) => void;
   search: string;
@@ -18,6 +20,7 @@ type RegionTreeProps = {
 };
 
 function RegionTreeComponent({
+  label, identifierLabel = "Allen", colorHint,
   onHover,
   onSelect,
   search,
@@ -120,7 +123,7 @@ function RegionTreeComponent({
 
   return (
     <div className="region-tree-shell">
-      <div className="region-tree" role="tree" aria-multiselectable={true} aria-label={t("Arborescence des régions Allen")}>
+      <div className="region-tree" role="tree" aria-multiselectable={true} aria-label={label ?? t("Arborescence des régions Allen")}>
       {rows.map(({ depth, structure }) => {
         const children = childrenByParent.get(structure.id) ?? [];
         const isExpanded = searchVisibleIds !== null || expanded.has(structure.id);
@@ -159,13 +162,14 @@ function RegionTreeComponent({
             )}
             <span
               className="color-swatch"
+              title={colorHint}
               style={{ backgroundColor: structure.color }}
               aria-hidden="true"
             />
             <button
               type="button"
               className="region-tree-select"
-              title={t(`${structure.name} (${structure.acronym}) · Allen ${structure.id}`)}
+              title={t(`${structure.name} (${structure.acronym}) · ${identifierLabel} ${identifierLabel === "Allen" ? structure.id : structure.acronym}`)}
               onPointerEnter={() => onHover(structure, "both")}
               onFocus={() => onHover(structure, "both")}
               onBlur={() => onHover(null)}

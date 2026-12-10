@@ -9,7 +9,7 @@ const { nativeAttachmentItems } = await import(compiledModule(new URL("../src/us
 const { ViewerAdvancedControls } = await import(compiledModule(new URL("../src/ViewerControls.tsx", import.meta.url)));
 const image = { hasViewerAssets: true, fileName: "subject_RARE.nii.gz", viewerManifest: {}, status: "completed" };
 const defaults = { image, registration: { status: "idle", hasNativeAssets: false }, modalities: [], busy: false,
-  onClose() {}, onViewReference() {}, onImportSpace() {}, onAdd() {}, onRegistration() {}, onDeleteReference() {}, onViewModality() {}, onDeleteModality() {} };
+  onClose() {}, onViewReference() {}, onImportSpace() {}, onImportData() {}, onAdd() {}, onRegistration() {}, onDeleteReference() {}, onViewModality() {}, onDeleteModality() {} };
 const render = (props = {}) => renderToStaticMarkup(createElement(MyDataDialog, { ...defaults, ...props }));
 
 test("one data hub distinguishes native spaces, attachment import and registration", () => {
@@ -61,5 +61,15 @@ test("library picker lists independent spaces and locks additions at the limit",
   assert.match(html, /value="fa" selected=""/);
   assert.match(html, /Library full/);
   assert.match(html, /disabled=""><svg[^]*?Import native space/);
+  assert.match(html, /<button type="button"><svg[^]*?Import data<\/button>/);
   assert.match(render({ spaces, busy: true }), /aria-label="Active native space"[^>]*disabled/);
+});
+
+test("the general import entry is retained after anatomical and diffusion imports and shares the existing dialog", () => {
+  for (const viewerManifest of [{}, { import_mode: "native", native: { image_kind: "scalar" } }, { import_mode: "native", native: { image_kind: "rgb" } }]) {
+    assert.match(render({ image: { ...image, viewerManifest } }), /Import data<\/button>/);
+  }
+  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  assert.match(app, /onImportSpace=\{openDataImport\} onImportData=\{openDataImport\}/);
+  assert.match(app, /const openDataImport = \(\) => \{ closeTaskDialogs\(\); setDataImportKind\("image"\); setRegistrationOpen\(true\); \}/);
 });

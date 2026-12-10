@@ -69,7 +69,9 @@ export type ConnectivityState = {
   hasNativeViewerAssets: boolean;
   nativeViewerManifest: {
     overlay_format?: "png" | "webp";
-    overlay_orientation?: "native-slice";
+    overlay_orientation?: "native-slice" | "native-ras";
+    voxel_layout?: "ras-native-v1";
+    volume_affine_mm?: number[][];
     experiment_id: number;
     slice_counts: Record<SlicePlane, number>;
     volume_shape?: [number, number, number];

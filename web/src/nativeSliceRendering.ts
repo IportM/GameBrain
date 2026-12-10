@@ -1,6 +1,7 @@
 import type { ImportedManifest } from "./data";
 import type { SlicePlane as Plane } from "./atlas";
 import { regionHighlightEdges } from "./regionHighlights";
+import { connectivityAlphaTable } from "./connectivitySliceCache";
 
 type Grid = NonNullable<ImportedManifest["native"]>;
 export type NativeSliceLayers = {
@@ -8,6 +9,7 @@ export type NativeSliceLayers = {
   regions?: { labels: Uint32Array; colors: ReadonlyMap<number, string> };
   overlay?: { values: Float32Array; support: Uint32Array; blend: number };
   selection?: { labels: Uint32Array; colors: ReadonlyMap<number | string, number[]>; groups?: ReadonlyMap<number | string, number>; hemispheres?: Uint8Array };
+  connectivity?: { projection?: Uint8Array; injection?: Uint8Array; opacity: number; threshold: number };
 };
 
 export function sliceSize(shape: number[], plane: Plane) {
@@ -20,11 +22,12 @@ export function sliceVoxel(shape: number[], plane: Plane, index: number, column:
 }
 
 export function sliceCanvas(volume: Float32Array, grid: Grid, plane: Plane, index: number, low: number, high: number,
-  { mask, rgb, regions, overlay, selection }: NativeSliceLayers = {}, canvas = document.createElement("canvas")) {
+  { mask, rgb, regions, overlay, selection, connectivity }: NativeSliceLayers = {}, canvas = document.createElement("canvas")) {
   const [width, height] = sliceSize(grid.shape, plane);
   canvas.width = width; canvas.height = height;
   const context = canvas.getContext("2d")!;
   const pixels = context.createImageData(width, height);
+  const alphas = connectivity ? connectivityAlphaTable(connectivity.opacity, connectivity.threshold, true) : null;
   for (let row = 0; row < height; row++) for (let column = 0; column < width; column++) {
     const [x, y, z] = sliceVoxel(grid.shape, plane, index, column, row);
     const voxel = (x * grid.shape[1] + y) * grid.shape[2] + z;
@@ -38,6 +41,18 @@ export function sliceCanvas(volume: Float32Array, grid: Grid, plane: Plane, inde
       const intensity = Math.round(overlay.values[voxel] * 255);
       for (let channel = 0; channel < 3; channel++) {
         pixels.data[offset + channel] = Math.round(pixels.data[offset + channel] * (1 - alpha) + intensity * alpha);
+      }
+    }
+    if (connectivity && pixels.data[offset + 3]) {
+      const sample = x + grid.shape[0] * (y + grid.shape[1] * z);
+      for (const kind of ["projection", "injection"] as const) {
+        const signal = connectivity[kind]?.[sample] ?? 0;
+        const alpha = alphas![signal] / 255;
+        if (!alpha) continue;
+        const strength = signal / 255;
+        const color = kind === "projection" ? [35 + 205 * strength, 135 + 110 * strength, 150 - 95 * strength]
+          : [255, 65 + 110 * (1 - strength), 55];
+        for (let channel = 0; channel < 3; channel++) pixels.data[offset + channel] = Math.round(pixels.data[offset + channel] * (1 - alpha) + Math.floor(color[channel]) * alpha);
       }
     }
   }

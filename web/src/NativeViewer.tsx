@@ -9,7 +9,7 @@ import { Canvas, type ThreeEvent } from "@react-three/fiber";
 import { useThree } from "@react-three/fiber";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { Mesh, MeshStandardMaterial, type Group, type Material, type Plane as ClippingPlane } from "three";
-import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Matrix4, SRGBColorSpace, Vector3 } from "three";
+import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Matrix4, Plane as VolumeClippingPlane, SRGBColorSpace, Vector3 } from "three";
 import NativeSelectedRegion from "./NativeSelectedRegion";
 import type { DetailedAnnotationStructure } from "./detailedAnnotations";
 import { ViewerAdvancedControls, ViewerDisplayControls, ViewerSidebarHeader } from "./ViewerControls";
@@ -19,6 +19,8 @@ import Workspace from "./Workspace";
 import RegistrationBlendControls from "./RegistrationBlendControls";
 import SliceViewport from "./SliceViewport";
 import SliceLayerToggle from "./SliceLayerToggle";
+import { TriangleAlert } from "lucide-react";
+import { SliceSettings, SliceSettingsSection } from "./SliceSettings";
 import type { Slice3DMode, ClipDirection } from "./atlas";
 import { regionSelectionKey, type SelectedRegion, type Hemisphere } from "./regionSelection";
 import { regionHoverDelay } from "./regionMeshPerformance";
@@ -28,6 +30,11 @@ import { sliceCanvas, sliceSize, sliceVoxel } from "./nativeSliceRendering";
 import ViewerOrbitControls, { type CameraViewStore } from "./ViewerOrbitControls";
 import ViewerPerformanceProbe from "./ViewerPerformanceProbe";
 import { useSpaceSetting } from "./useSpaceSetting";
+import ConnectivityVolume from "./ConnectivityVolume";
+import { retainConnectivityTexture } from "./connectivityVolumeCache";
+import { LayeredAtlasRenderer } from "./SceneSupport";
+import { CUT_SURFACE_STENCIL } from "./cutSurfaceMask";
+import { nativeConnectivityMatchesGrid, nativeConnectivityMatrix, type NativeConnectivity } from "./nativeConnectivity";
 import "./nativeViewer.css";
 
 type Grid = NonNullable<ImportedManifest["native"]>;
@@ -60,7 +67,7 @@ function SlicePlane({ canvas, grid, plane, index, center, masked = false, clippi
   }, [grid, plane, index, center, clipping]);
   useEffect(() => () => texture.dispose(), [texture]);
   useEffect(() => () => geometry.dispose(), [geometry]);
-  return <mesh geometry={geometry} userData={{ nativeSlice: { plane, index, masked } }}><meshBasicMaterial map={texture} alphaTest={0.01} side={clipping ? FrontSide : DoubleSide} toneMapped={false} /></mesh>;
+  return <mesh geometry={geometry} userData={{ nativeSlice: { plane, index, masked } }}><meshBasicMaterial map={texture} alphaTest={0.01} {...CUT_SURFACE_STENCIL} stencilWrite={Boolean(clipping)} side={clipping ? FrontSide : DoubleSide} toneMapped={false} /></mesh>;
 }
 
 function disposeEnvelope(scene: Group) {
@@ -96,6 +103,8 @@ function SignalEnvelope({ scene, opacity, surface, clipping }: { scene: Group; o
 }
 
 type NativeViewerProps = {
+  connectivity?: NativeConnectivity; connectivityControls?: ReactNode;
+  connectivityVisible?: boolean; onConnectivityVisibleChange?: (visible: boolean) => void;
   cameraViews: { current: CameraViewStore }; cameraResetRevision: number; workspaceResetRevision: number; onCenterCamera: () => void;
   annotationsVisible: boolean; onAnnotationsVisibleChange: (value: boolean) => void;
   sidebarCollapsed: boolean; onSidebarCollapsedChange: (value: boolean) => void;
@@ -117,8 +126,26 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
   regionSidebar, selections, previewRegionId, wholeBrainVisible, isolatedRegions, persistentRegionIds, availableRegionIds, previewHemisphere, bilateralSelection, onHemispheresReady,
   onHoverRegion, onSelectRegion, onInspectRegion, cameraViews, cameraResetRevision, workspaceResetRevision, onCenterCamera,
   annotationsVisible, onAnnotationsVisibleChange, sidebarCollapsed, onSidebarCollapsedChange, envelopeOpacity, onEnvelopeOpacityChange,
-  slice3DMode, onSlice3DModeChange, clipDirection, onClipDirectionChange, plane, onPlaneChange, indexes, onIndexChange }: NativeViewerProps) {
+  slice3DMode, onSlice3DModeChange, clipDirection, onClipDirectionChange, plane, onPlaneChange, indexes, onIndexChange, connectivity, connectivityControls, connectivityVisible, onConnectivityVisibleChange }: NativeViewerProps) {
   const grid = manifest.native!;
+  const connectivityCompatible = connectivity ? nativeConnectivityMatchesGrid(connectivity.manifest, grid) : false;
+  const connectivityKey = connectivityCompatible ? `${connectivity?.projectionUrl ?? ""}|${connectivity?.injectionUrl ?? ""}` : "";
+  const [signals, setSignals] = useState<{ key: string; projection?: Uint8Array; injection?: Uint8Array } | null>(null);
+  const [connectivityError, setConnectivityError] = useState("");
+  useEffect(() => {
+    setSignals(null); setConnectivityError("");
+    if (!connectivityKey) return;
+    let cancelled = false;
+    const sources = (["projection", "injection"] as const).flatMap((kind) => {
+      const url = kind === "projection" ? connectivity?.projectionUrl : connectivity?.injectionUrl;
+      return url ? [{ kind, lease: retainConnectivityTexture(url, grid.shape) }] : [];
+    });
+    void Promise.all(sources.map(async ({ kind, lease }) => [kind, (await lease.promise).image.data] as const)).then((values) => {
+      if (!cancelled) setSignals({ key: connectivityKey, ...Object.fromEntries(values) });
+    }).catch(() => { if (!cancelled) setConnectivityError("Could not load mapped connectivity. Retry from Connectivity."); });
+    return () => { cancelled = true; sources.forEach(({ lease }) => lease.release()); };
+  }, [connectivityKey, grid]);
+  const connectivityBox = useMemo(() => nativeConnectivityMatrix(grid), [grid]);
   const [volume, setVolume] = useState<Float32Array | null>(null);
   const [error, setError] = useState("");
   const [window, setWindow] = useSpaceSetting(`native:window:${grid.fa?.version ?? "reference"}`, grid.window);
@@ -138,6 +165,9 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
   const [atlas, setAtlas] = useState<{ labels: Uint32Array; template: Float32Array } | null>(null);
   const [atlasError, setAtlasError] = useState("");
   const [checkingRegistration, setCheckingRegistration] = useState(false);
+  const signalLayers = useMemo(() => connectivity && !checkingRegistration && signals?.key === connectivityKey
+    ? { ...signals, opacity: connectivity.opacity, threshold: connectivity.threshold } : undefined,
+  [signals, connectivityKey, connectivity?.opacity, connectivity?.threshold, checkingRegistration]);
   const [atlasBlend, setAtlasBlend] = useSpaceSetting("native:atlasBlend", 50);
   const [regionStatuses, setRegionStatuses] = useState<Record<string, string>>({});
   const reportRegionStatus = useCallback((key: string, message: string) => setRegionStatuses((current) => current[key] === message ? current : { ...current, [key]: message }), []);
@@ -337,8 +367,8 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
     return () => controller.abort();
   }, [grid, revision]);
   const canvases = useMemo(() => volume ? Object.fromEntries((Object.keys(axes) as Plane[]).map((p) =>
-    [p, sliceCanvas(volume, grid, p, indexes[p], window[0], window[1], { rgb: displayRgb ? rgb ?? undefined : undefined, regions: displayedRegions, overlay: atlasOverlay, selection })])) as Record<Plane, HTMLCanvasElement> : null,
-  [volume, grid, indexes, window, rgb, displayRgb, displayedRegions, atlasOverlay, selection]);
+    [p, sliceCanvas(volume, grid, p, indexes[p], window[0], window[1], { rgb: displayRgb ? rgb ?? undefined : undefined, regions: displayedRegions, overlay: atlasOverlay, selection, connectivity: signalLayers })])) as Record<Plane, HTMLCanvasElement> : null,
+  [volume, grid, indexes, window, rgb, displayRgb, displayedRegions, atlasOverlay, selection, signalLayers]);
   useEffect(() => {
     if (!display.current || !canvases) return;
     display.current.replaceChildren(canvases[plane]);
@@ -354,9 +384,10 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
   const clipping = useMemo(() => renderMode === "surface" && surfaceMode === "clip"
     ? nativeClippingPlane(grid.affine_mm, grid.shape, axes[plane], index, flipClip) : null,
   [grid, plane, index, flipClip, renderMode, surfaceMode]);
+  const volumeClipping = useMemo(() => clipping ?? new VolumeClippingPlane(), [clipping]);
   const surfaceSlice = useMemo(() => {
     if (!volume || !envelopeMask || renderMode !== "surface" || surfaceMode === "whole") return null;
-    const canvas = sliceCanvas(volume, grid, plane, index, window[0], window[1], { mask: envelopeMask, rgb: displayRgb ? rgb ?? undefined : undefined, regions: displayedRegions, overlay: atlasOverlay, selection });
+    const canvas = sliceCanvas(volume, grid, plane, index, window[0], window[1], { mask: envelopeMask, rgb: displayRgb ? rgb ?? undefined : undefined, regions: displayedRegions, overlay: atlasOverlay, selection, connectivity: signalLayers });
     if (sliceTractsVisible && tractSliceImage?.plane === plane && tractSliceImage.index === index && tractSliceImage.thicknessVoxels === sliceTractsThickness) {
       const context = canvas.getContext("2d")!;
       // Preserve the cut face's alpha: intersections cannot extend beyond the envelope.
@@ -365,7 +396,7 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
       context.globalCompositeOperation = "source-over";
     }
     return canvas;
-  }, [volume, envelopeMask, grid, plane, index, window, displayedRegions, atlasOverlay, selection, renderMode, surfaceMode, rgb, displayRgb, tractSliceImage, sliceTractsVisible, sliceTractsThickness]);
+  }, [volume, envelopeMask, grid, plane, index, window, displayedRegions, atlasOverlay, selection, renderMode, surfaceMode, rgb, displayRgb, tractSliceImage, sliceTractsVisible, sliceTractsThickness, signalLayers]);
   const [width, height] = sliceSize(grid.shape, plane);
   const [horizontal, vertical] = plane === "sagittal" ? [1, 2] : plane === "coronal" ? [0, 2] : [0, 1];
   const aspect = width * grid.spacing_mm[horizontal] / (height * grid.spacing_mm[vertical]);
@@ -456,7 +487,7 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
           onPointerMoveCapture={(event) => { if (Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 4) gesture.current.dragged = true; }}
           onPointerUpCapture={(event) => { if (Math.hypot(event.clientX - gesture.current.x, event.clientY - gesture.current.y) > 4) gesture.current.dragged = true; }}
           onPointerCancelCapture={() => { gesture.current.dragged = true; }} onContextMenu={(event) => event.preventDefault()}>
-        {canvases ? <Canvas frameloop="demand" gl={{ localClippingEnabled: true }} camera={{ position: defaultCameraPosition, up: [0, 0, 1], near: extent / 1000, far: extent * 20, fov: 40 }}
+        {canvases ? <Canvas frameloop="demand" gl={{ localClippingEnabled: true, stencil: true }} camera={{ position: defaultCameraPosition, up: [0, 0, 1], near: extent / 1000, far: extent * 20, fov: 40 }}
           onPointerMissed={(event) => { if (!checkingRegistration && !gesture.current.dragged && gesture.current.button === 0) onSelectRegion(null, true, event.shiftKey); }}>
           {renderMode === "surface" ? <>
             <ambientLight intensity={0.18} />
@@ -487,6 +518,13 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
           {!isolatedRegions && surfaceSlice && <SlicePlane canvas={surfaceSlice} grid={grid} plane={plane} index={index} center={center} clipping={clipping} masked />}
           {!isolatedRegions && renderMode === "inspection" && planesVisible && (Object.keys(axes) as Plane[]).map((p) => <SlicePlane key={p} canvas={canvases[p]} grid={grid} plane={p} index={indexes[p]} center={center} />)}
           </group>
+          {connectivity && connectivityCompatible && !checkingRegistration && <>
+            <LayeredAtlasRenderer overlayVisible={false} connectivityVisible />
+            <group matrix={connectivityBox} matrixAutoUpdate={false}>
+              {connectivity.projectionUrl && <ConnectivityVolume url={connectivity.projectionUrl} shape={grid.shape} spacingMm={1} clipEnabled={Boolean(clipping)} clippingPlane={volumeClipping} opacity={connectivity.opacity} threshold={connectivity.threshold} lowColor="#159447" highColor="#fffde8" />}
+              {connectivity.injectionUrl && <ConnectivityVolume url={connectivity.injectionUrl} shape={grid.shape} spacingMm={1} clipEnabled={Boolean(clipping)} clippingPlane={volumeClipping} opacity={connectivity.opacity} threshold={connectivity.threshold} lowColor="#ff3f2e" highColor="#fff0d8" renderOrder={11} />}
+            </group>
+          </>}
           <ViewerPerformanceProbe view="native" />
           <ViewerOrbitControls source="native" views={cameraViews} revision={revision} resetRevision={cameraResetRevision}
             defaultPosition={defaultCameraPosition} minDistance={extent / 10} maxDistance={extent * 5} enableDamping={false} />
@@ -499,35 +537,41 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
         </div>
       </section>
       <section className="native-slices" aria-label="Native image slices">
-        <header><strong title={`${name}\nNative space: ${grid.shape.join(" × ")}\n${grid.spacing_mm.map((s) => (s * 1000).toFixed(1)).join(" × ")} µm`}>{name}</strong><span>Index {index + 1} / {count}</span></header>
-        {grid.assumed_mm && <p className="native-unit-warning">Units unspecified in NIfTI: assuming millimetres.</p>}
+        <header><strong title={`${name}\nNative space: ${grid.shape.join(" × ")}\n${grid.spacing_mm.map((s) => (s * 1000).toFixed(1)).join(" × ")} µm`}>{name}</strong>
+          {grid.assumed_mm && <details className="native-unit-notice">
+            <summary aria-label="Spatial units warning" title="Units unspecified in NIfTI: assuming millimetres."><TriangleAlert size={15} aria-hidden="true" /></summary>
+            <p>Units unspecified in NIfTI: assuming millimetres. Check the source image before interpreting distances or volumes.</p>
+          </details>}
+          <span>Index {index + 1} / {count}</span></header>
         <div className="native-plane-tabs" role="tablist" aria-label="Slice orientation">{(Object.keys(axes) as Plane[]).map((p) =>
           <button role="tab" aria-selected={plane === p} key={p} onClick={() => onPlaneChange(p)}>{labels[p]}</button>)}</div>
-        {(rgb || atlas) && <div className="native-image-controls">
-          {rgb && <label className="native-image-choice">Image<select aria-label="Displayed image"
-            value={displayRgb ? "rgb" : "reference"}
-            onChange={(event) => setDisplayRgb(event.currentTarget.value === "rgb")}>
+        <SliceSettings>
+        <SliceSettingsSection id="image" label="Image" controls={rgb ? <label className="native-image-choice">Image<select aria-label="Displayed image"
+            value={displayRgb ? "rgb" : "reference"} onChange={(event) => setDisplayRgb(event.currentTarget.value === "rgb")}>
             <option value="reference">{grid.fa ? "FA" : grid.image_kind === "rgb" ? "RGB intensity (display only)" : "Reference image"}</option>
             <option value="rgb">RGB</option>
-          </select></label>}
-          {atlas && <button type="button" className={`comparison-toggle${checkingRegistration ? " is-active" : ""}`}
+          </select></label> : undefined}>
+          {atlas && <button type="button" data-tour="check-registration" className={`comparison-toggle${checkingRegistration ? " is-active" : ""}`}
             aria-pressed={checkingRegistration} onClick={() => setCheckingRegistration((value) => !value)}>
             {checkingRegistration ? "Close registration check" : "Check registration"}
           </button>}
-          {atlas && !checkingRegistration && <div className="slice-layer-controls" aria-label="Slice overlays">
-            <SliceLayerToggle checked={annotationsVisible} onChange={onAnnotationsVisibleChange} />
+          {atlas && checkingRegistration && <RegistrationBlendControls blend={atlasBlend} onChange={setAtlasBlend} referenceLabel={displayRgb ? "RGB" : "Reference image"} />}
+          {!displayRgb && <div className="native-window-controls" role="group" aria-label="Intensity window">
+            <label>Min<CompactNumberInput value={window[0]} onChange={(value) => { if (value < window[1]) setWindow([value, window[1]]); }} /></label>
+            <label>Max<CompactNumberInput value={window[1]} onChange={(value) => { if (value > window[0]) setWindow([window[0], value]); }} /></label>
           </div>}
+          {displayRgb && <p className="native-rgb-name" title={rgbName}>{rgbName}</p>}
+        </SliceSettingsSection>
+        {atlas && !checkingRegistration && <div className="slice-layer-controls" aria-label="Slice overlays">
+          <SliceLayerToggle checked={annotationsVisible} onChange={onAnnotationsVisibleChange} />
         </div>}
-        {atlas && checkingRegistration && <RegistrationBlendControls blend={atlasBlend} onChange={setAtlasBlend} referenceLabel={displayRgb ? "RGB" : "Reference image"} />}
-        {!displayRgb && <div className="native-window-controls" role="group" aria-label="Intensity window">
-          <label>Min<CompactNumberInput value={window[0]} onChange={(value) => { if (value < window[1]) setWindow([value, window[1]]); }} /></label>
-          <label>Max<CompactNumberInput value={window[1]} onChange={(value) => { if (value > window[0]) setWindow([window[0], value]); }} /></label>
-        </div>}
-        {atlasError && <p role="alert" className="native-envelope-error">{atlasError}</p>}
-        {hemisphereError && <p role="alert" className="native-envelope-error">{hemisphereError}</p>}
-        {registrationRevision && !hemispheres && !hemisphereError && <p className="native-rgb-name" role="status">Preparing registered hemispheres...</p>}
-        {tractograms.length > 0 && <div className="native-tract-slice-controls">
-          <label><input type="checkbox" checked={sliceTractsVisible} onChange={(event) => setSliceTractsVisible(event.currentTarget.checked)} />Tractograms</label>
+        {connectivityControls && <SliceSettingsSection id="connectivity" label="Connectivity" controls={onConnectivityVisibleChange ?
+          <label><input type="checkbox" checked={Boolean(connectivityVisible)} onChange={(event) => onConnectivityVisibleChange(event.currentTarget.checked)} />Connectivity</label> : undefined}>
+          {connectivityControls}
+        </SliceSettingsSection>}
+        {tractograms.length > 0 && <SliceSettingsSection id="tractograms" label="Tractograms" controls={
+          <label><input type="checkbox" checked={sliceTractsVisible} onChange={(event) => setSliceTractsVisible(event.currentTarget.checked)} />Tractograms</label>}>
+          <div className="native-tract-slice-controls">
           <label htmlFor="slice-tract-opacity">Opacity <output>{Math.round(sliceTractsOpacity * 100)}%</output></label>
           <input id="slice-tract-opacity" className="viewer-range" aria-label="Slice tractogram opacity" type="range" min={.1} max={1} step={.05}
             style={{ "--range-progress": `${(sliceTractsOpacity - .1) / .9 * 100}%` } as CSSProperties}
@@ -546,9 +590,14 @@ export default function NativeViewer({ manifest, revision, name, rgbRevision, tr
             <label title="Darken segments farther from the slice plane; opacity stays unchanged."><input type="checkbox" checked={sliceTractsFade} disabled={!sliceTractsVisible}
               onChange={(event) => setSliceTractsFade(event.currentTarget.checked)} />Fade with distance</label>
           </div>
-        </div>}
+        </div></SliceSettingsSection>}
+        </SliceSettings>
+        {connectivity && !connectivityCompatible && <p className="native-envelope-error" role="alert">Mapped connectivity uses a different grid. Recalculate its projection from Connectivity.</p>}
+        {connectivityError && <p className="native-envelope-error" role="alert">{connectivityError}</p>}
+        {atlasError && <p role="alert" className="native-envelope-error">{atlasError}</p>}
+        {hemisphereError && <p role="alert" className="native-envelope-error">{hemisphereError}</p>}
+        {registrationRevision && !hemispheres && !hemisphereError && <p className="native-rgb-name" role="status">Preparing registered hemispheres...</p>}
         {rgbError && <p className="native-envelope-error" role="alert">{rgbError}</p>}
-        {displayRgb && <p className="native-rgb-name" title={rgbName}>{rgbName}</p>}
         <SliceViewport zoomEnabled className="native-slice-image"
           onWheel={(event) => { if (!event.ctrlKey && event.deltaY) { event.preventDefault(); changeIndex(index + Math.sign(event.deltaY)); } }}
           interactionProps={{

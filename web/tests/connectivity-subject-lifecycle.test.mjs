@@ -534,6 +534,48 @@ test("malformed and stopped exports release files without starting Python", asyn
   assert.ok(!existsSync(directory));
 });
 
+test("full session reset removes dissection assets and uploaded copies but preserves original mesh sources", async (t) => {
+  const { call, request, registration, write, restart } = await subjectFixture(t);
+  const mesh = join(dirname(registration), "Mesh");
+  for (const directory of ["prepared/pilot", "imports/prepared/stages/08"]) {
+    write(join(mesh, directory, "manifest.json"), { version: 2, stage: directory.includes("pilot") ? "01" : "08",
+      bytes: 3, bounds: [[0, 0, 0], [1, 1, 1]], triangles: 1 });
+    writeFileSync(join(mesh, directory, "model.glb"), "glb");
+    write(join(mesh, directory, "preview/manifest.json"));
+    write(join(mesh, directory, "closure.json"));
+    write(join(mesh, directory, "boundary.json"));
+  }
+  write(join(mesh, "imports/jobs/previous/source/upload.obj"));
+  const originals = ["original.obj", "original.mtl", "original.jpg"];
+  for (const name of originals) write(join(mesh, name), { original: name });
+  assert.ok((await call("GET", "/api/dissection/stages")).body.series);
+  assert.equal((await call("DELETE", "/api/session")).code, 200);
+  for (const path of ["prepared/pilot", "imports/prepared", "imports/jobs"]) assert.equal(existsSync(join(mesh, path)), false);
+  for (const name of originals) assert.equal(readFileSync(join(mesh, name), "utf8"), JSON.stringify({ original: name }));
+  assert.equal((await call("GET", "/api/dissection/stages")).body.series, null);
+  const status = (await call("GET", "/api/dissection/import/status")).body;
+  assert.equal(status.status, "idle");
+  assert.deepEqual(status.existingStages, []);
+  await restart();
+  assert.equal((await call("GET", "/api/dissection/stages")).body.series, null);
+  const next = request("POST", "/api/dissection/import/begin", true);
+  next.stream.end(JSON.stringify({ stage: "08", files: [{ name: "surface.glb", size: 3 }] }));
+  assert.equal((await next.response).code, 201);
+  await call("DELETE", "/api/tasks/cancel");
+});
+
+test("full session reset cannot remove files during a dissection upload", async (t) => {
+  const { call, request, registration, write } = await subjectFixture(t);
+  const original = join(dirname(registration), "Mesh/prepared/pilot/model.glb");
+  write(original, { retained: true });
+  const begin = request("POST", "/api/dissection/import/begin", true);
+  begin.stream.end(JSON.stringify({ stage: "08", files: [{ name: "surface.glb", size: 3 }] }));
+  assert.equal((await begin.response).code, 201);
+  assert.equal((await call("DELETE", "/api/session")).code, 409);
+  assert.equal(readFileSync(original, "utf8"), JSON.stringify({ retained: true }));
+  await call("DELETE", "/api/tasks/cancel");
+});
+
 for (const endpoint of ["/api/import/current", "/api/session"]) {
   test(`${endpoint} waits for the native worker and preserves files if it cannot stop`, async (t) => {
     let rejectStop;

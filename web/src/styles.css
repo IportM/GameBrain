@@ -1,3 +1,5 @@
+@import "./sliceSettings.css";
+
 :root {
   font-family:
     "Segoe UI", "Helvetica Neue", Arial, sans-serif;
@@ -294,11 +296,14 @@ button svg {
 .native-space-picker { display: grid; flex: 1; min-width: 0; gap: 6px; font-size: 12px; color: var(--ui-muted); }
 .native-space-picker select { min-width: 0; max-width: 100%; padding: 8px; border: 1px solid var(--ui-border); border-radius: 4px; background: #151a1e; color: #eef2ef; font: inherit; }
 .native-space-count { font-size: 12px; color: var(--ui-muted); font-variant-numeric: tabular-nums; }
+.native-space-quick-switch { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--ui-muted); }
+.native-space-quick-switch select { width: 160px; min-width: 80px; max-width: 100%; padding: 8px; border: 1px solid var(--ui-border); border-radius: 4px; background: #151a1e; color: #eef2ef; font: inherit; }
+.topbar-actions:has(.native-space-quick-switch) { flex-wrap: wrap; justify-content: flex-end; }
 .data-import-kind { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--ui-border); font-size: 12px; }
-.data-import-dialog { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.registration-dialog.data-import-dialog { grid-template-rows: auto auto minmax(0, 1fr) auto; }
 .data-import-kind select { min-width: 0; flex: 1; padding: 8px; border: 1px solid var(--ui-border); border-radius: 4px; background: #151a1e; color: #eef2ef; font: inherit; }
 .dissection-import-warning { margin: 0 0 14px; font-size: 13px; line-height: 1.5; }
-.dissection-import-files { list-style: none; padding: 0; margin: 12px 0; max-height: 160px; overflow-y: auto; }
+.dissection-import-files { list-style: none; padding: 0 12px 0 0; margin: 12px 0; max-height: 160px; overflow-y: auto; scrollbar-gutter: stable; }
 .import-connection-warning { margin: 12px 0; padding: 10px 0; border-top: 1px solid var(--ui-border); font-size: 13px; overflow-wrap: anywhere; }
 .import-connection-warning p { margin: 0 0 8px; }
 .import-connection-warning .workflow-logs { margin-left: 0; }
@@ -308,6 +313,20 @@ button svg {
 .dissection-stage-field { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 12px; }
 .dissection-stage-field input { width: 110px; min-height: 34px; padding: 6px 8px; border: 1px solid var(--ui-border); border-radius: 4px; background: #151a1e; color: #eef2ef; font: inherit; }
 .dissection-stage-field input:focus-visible { outline: 2px solid #74b8d1; outline-offset: 2px; }
+.dissection-epoch-list { max-height: 240px; overflow-y: auto; margin: 14px 0; padding-right: 12px; scrollbar-gutter: stable; }
+.dissection-epoch-list .dissection-stage-field { display: grid; grid-template-columns: minmax(0, 1fr) auto 32px; align-items: center; gap: 10px; padding: 8px 0; margin: 0; border-bottom: 1px solid var(--ui-border); }
+.dissection-epoch-list .dissection-stage-field > span:first-child { overflow-wrap: anywhere; min-width: 0; }
+.dissection-epoch-input { display: grid; grid-template-columns: auto 64px; align-items: center; gap: 8px; }
+.dissection-selection-remove { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--ui-muted); cursor: pointer; }
+.dissection-selection-remove:hover:not(:disabled) { color: #eef2ef; }
+.dissection-selection-remove:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.dissection-selection-remove:disabled { opacity: .4; cursor: default; }
+.dissection-epoch-list .dissection-stage-field input { width: 100%; min-width: 0; }
+.dissection-batch-status { list-style: none; padding: 0 12px 0 0; margin: 12px 0; max-height: 180px; overflow-y: auto; scrollbar-gutter: stable; font-size: 12px; }
+.dissection-batch-status li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.dissection-closure-option { display: flex; align-items: center; gap: 8px; margin: 12px 0; font-size: 13px; }
+.dissection-closure-color { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; font-size: 12px; }
+.dissection-closure-color input { width: 36px; height: 28px; padding: 2px; border: 1px solid var(--ui-border); border-radius: 4px; background: transparent; cursor: pointer; }
 .my-data-dialog button:not(.dialog-close) { display: inline-flex; gap: 6px; align-items: center; justify-content: center; flex-shrink: 0; }
 .my-data-dialog button:not(.dialog-close), .performance-actions button { min-height: 32px; padding: 7px 10px; border: 1px solid #48515a; border-radius: 4px; background: #252c30; color: #eef2ef; font-size: 12px; font-weight: 600; cursor: pointer; }
 .my-data-dialog button:hover:not(:disabled):not(.dialog-close), .performance-actions button:hover:not(:disabled) { background: #303b40; }

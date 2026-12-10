@@ -1,0 +1,20 @@
+.slice-settings-dock { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 12px; border-bottom: 1px solid var(--ui-border); background: #1d2124; flex: none; min-width: 0; }
+.slice-settings-section { display: contents; }
+.slice-settings-entry { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; min-width: 0; }
+.slice-settings-entry > label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.slice-settings-entry .native-image-choice { flex: initial; }
+.slice-settings-entry .native-image-choice select { width: 110px; min-width: 0; padding: 5px 7px; background: #151a1e; color: #ecf1f4; border: 1px solid var(--ui-border); border-radius: 3px; font: inherit; }
+.slice-settings-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 6px 8px; min-height: 30px; background: #20282d; border: 1px solid var(--ui-border); border-radius: 4px; color: #ecf1f4; font: inherit; font-size: 12px; cursor: pointer; }
+.slice-settings-trigger.is-active { background: #294852; border-color: #69b8cb; }
+.slice-settings-trigger:focus-visible { outline: 2px solid #69b8cb; outline-offset: 2px; }
+.slice-settings-panel { order: 10; flex: 1 0 100%; min-width: 0; max-height: min(240px, 30dvh); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-gutter: stable; border-top: 1px solid var(--ui-border); }
+.slice-settings-panel-heading { display: flex; align-items: center; justify-content: space-between; min-height: 30px; font-size: 12px; }
+.slice-settings-panel[hidden] { display: none; }
+.slice-settings-panel .connectivity-session, .slice-settings-panel .native-image-controls, .slice-settings-panel .native-window-controls, .slice-settings-panel .native-tract-slice-controls, .slice-settings-panel .modality-control-strip { border: 0; padding: 6px 0 10px; }
+.slice-settings-dock > .slice-command-bar { order: 0; border: 0; padding: 0; flex: 1 1 auto; min-width: 0; min-height: 30px; }
+.slice-settings-panel .slice-toolbar-stack { display: block; }
+.slice-settings-dock .slice-layer-controls { padding: 0; }
+@media (max-width: 480px) {
+  .slice-settings-dock { gap: 5px 8px; padding: 6px 8px; }
+  .slice-settings-panel { max-height: min(210px, 27dvh); }
+}

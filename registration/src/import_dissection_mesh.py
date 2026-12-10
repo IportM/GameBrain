@@ -98,18 +98,20 @@ def prepare_glb(source: Path, output: Path, stage: str):
     (output / "manifest.json").write_text(json.dumps(metadata), encoding="utf-8")
 
 
-def import_bundle(directory: Path, output: Path, stage: str):
+def import_bundle(directory: Path, output: Path, stage: str, mesh_name: str | None = None, visual_closure=False):
     timings = PreparationTimings()
     try:
         report_progress("Validating associated files")
         with timings.measure("Validate associated files"):
             files = list(directory.iterdir())
-            meshes = [file for file in files if file.suffix.lower() in (".obj", ".glb")]
+            meshes = [local_file(directory, mesh_name)] if mesh_name is not None else [file for file in files if file.suffix.lower() in (".obj", ".glb")]
             if len(meshes) != 1:
                 raise ValueError("Select one OBJ with its associated files, or one GLB alone.")
             source = meshes[0]
+            if source.suffix.lower() not in (".obj", ".glb"):
+                raise ValueError("An OBJ or GLB mesh is required.")
             is_glb = source.suffix.lower() == ".glb"
-            if is_glb and len(files) != 1:
+            if is_glb and mesh_name is None and len(files) != 1:
                 raise ValueError("Select a GLB alone.")
             texture = None if is_glb else obj_texture(source)
         if is_glb:
@@ -126,6 +128,17 @@ def import_bundle(directory: Path, output: Path, stage: str):
                 prepare(source, texture, output / "preview", stage, preview=True, timings=timings)
             else:
                 print("[INFO] Navigation preview unavailable: install requirements-dissection.txt. Full resolution is retained.", flush=True)
+        if visual_closure:
+            report_progress("Preparing visual closure")
+            try:
+                with timings.measure("Visual closure: inspect boundaries and prepare caps"):
+                    from prepare_dissection_all_closures import prepare_folder
+                    prepare_folder(output, stage)
+            except (ImportError, OSError, ValueError, MemoryError) as error:
+                print(f"[INFO] Visual closure unavailable: {error}. Original surface is retained.", flush=True)
+                metadata = json.loads((output / "manifest.json").read_text(encoding="utf8"))
+                metadata["visual_closure"] = {"status": "failed", "closed": 0}
+                (output / "manifest.json").write_text(json.dumps(metadata), encoding="utf8")
         report_progress("Surface ready", 1, 1)
     finally:
         timings.write(output)
@@ -135,5 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stage", required=True)
+    parser.add_argument("--mesh", help="Selected mesh in a shared batch upload directory")
+    parser.add_argument("--visual-closure", action="store_true", help="Prepare separate cosmetic caps without editing the model")
     args = parser.parse_args()
-    import_bundle(args.input_dir, args.output, args.stage)
+    import_bundle(args.input_dir, args.output, args.stage, args.mesh, args.visual_closure)

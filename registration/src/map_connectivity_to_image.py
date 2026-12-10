@@ -86,6 +86,7 @@ def main() -> None:
         for path in registration_manifest["transforms"]["inverse"]
     ]
     native_volumes: dict[str, np.ndarray] = {}
+    native_fa = bool(registration_manifest.get("experimental")) and registration_manifest.get("transform_type", "").startswith("FA-")
     output.mkdir(parents=True, exist_ok=True)
     report_progress("Application des transformations")
     for name in ("projection_density", "injection_density", "data_mask"):
@@ -109,7 +110,15 @@ def main() -> None:
             singleprecision=True,
         )
         ants.image_write(warped, str(output / f"{name}_in_native_space.nii.gz"))
-        native_volumes[name] = np.asarray(warped.numpy(), dtype=np.float32)
+        if not native_fa:
+            native_volumes[name] = np.asarray(warped.numpy(), dtype=np.float32)
+
+    if native_fa:
+        from export_fa_connectivity import export_fa_connectivity
+        report_progress("Preparing connectivity on the native FA grid")
+        export_fa_connectivity(registration, output, connectivity_manifest)
+        print("[OK] Connectivity ready on the native FA grid", flush=True)
+        return
 
     brain_support = np.asarray(native_reference.numpy()) != 0
     valid = (native_volumes["data_mask"] > 0.5) & brain_support

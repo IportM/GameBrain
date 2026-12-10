@@ -14,6 +14,7 @@ test("known failures give distinct recovery advice without guessing from a gener
     ["HTTP 500: Prepared dissection could not be loaded.", "server"],
     ["Missing MTL: also select the OBJ's material file.", "bundle"],
     ["Upload expired. Choose the files again.", "incomplete"], ["Stage 08 already exists.", "duplicate"],
+    ["Epoch 08 already exists.", "duplicate"],
     ["HTTP 504: request failed", "timeout"], ["Geometry does not match reference", "mismatch"],
     ["Unexpected token '<', is not valid JSON", "response"],
   ]) {

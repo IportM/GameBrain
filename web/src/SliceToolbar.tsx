@@ -1,5 +1,6 @@
 import { useI18n } from "./i18n";
 import SliceLayerToggle from "./SliceLayerToggle";
+import { SliceSettings, SliceSettingsSection } from "./SliceSettings";
 import { memo, type CSSProperties, type ReactNode } from "react";
 import { Check, MapPin } from "lucide-react";
 
@@ -19,6 +20,7 @@ import { sampleDensityLabel, thresholdDensityDescription, thresholdDensityLabel 
 type SliceToolbarProps = {
   brainMaskAvailable?: boolean;
   inspectionMode?: boolean;
+  orientationVisible?: boolean;
   onExploreExperiments: () => void;
   onReturnToExperiment: () => void;
   onProjectConnectivity: () => void;
@@ -65,6 +67,7 @@ type SliceToolbarProps = {
 function SliceToolbarComponent({
   brainMaskAvailable = true,
   inspectionMode = false,
+  orientationVisible = true,
   onExploreExperiments,
   onReturnToExperiment,
   onProjectConnectivity,
@@ -115,8 +118,7 @@ function SliceToolbarComponent({
         onClick={() => onPlaneChange(plane)}>{t(SLICE_PLANES[plane].label)}</button>
     ))}
   </div>;
-  return (
-    <div className="slice-toolbar-stack">
+  const experimentNavigation = <>
       {viewerSource === "allen" && !connectivityControlsVisible && (
         <div className="connectivity-explorer-return">
           <span>{t("Points d'injection")}</span>
@@ -124,6 +126,8 @@ function SliceToolbarComponent({
         </div>
       )}
       {(!connectivityAvailable || !connectivityControlsVisible) && library}
+  </>;
+  const imageControls = <>
       {!inspectionMode && <div className="slice-command-bar" aria-label={t("Outils de la coupe")}>
         {viewerSource === "allen" ? (
           <>
@@ -173,6 +177,9 @@ function SliceToolbarComponent({
           </div>
         )}
       </div>}
+  </>;
+  const connectivityPanel = <>
+      {experimentNavigation}
       {viewerSource === "subject" && !connectivityAvailable && connectivityState.hasViewerAssets && (
         <div className="connectivity-explorer-return">
           <span>{t("Expérience")} {connectivityState.experimentId}</span>
@@ -278,6 +285,8 @@ function SliceToolbarComponent({
           </div>
         </section>
       )}
+  </>;
+  const modalityControls = <>
       {!inspectionMode && modalityControlsVisible && (
         <div className="modality-control-strip" aria-label={t("Réglages visuels de la modalité")}>
           <label className="modality-number-control">
@@ -317,9 +326,20 @@ function SliceToolbarComponent({
           <button type="button" className="modality-settings-reset" onClick={onModalitySettingsReset}>{t("Réinitialiser")}</button>
         </div>
       )}
-      {orientationTabs}
-    </div>
-  );
+  </>;
+  if (inspectionMode) return <div className="slice-toolbar-stack">{connectivityPanel}{orientationVisible && orientationTabs}</div>;
+  const hasConnectivity = connectivityAvailable || connectivityState.hasViewerAssets || Boolean(library);
+  return <div className="slice-toolbar-stack">
+    {orientationVisible && orientationTabs}
+    <SliceSettings>
+      {imageControls}
+      {modalityControlsVisible && <SliceSettingsSection id="image" label="Image">{modalityControls}</SliceSettingsSection>}
+      {hasConnectivity && <SliceSettingsSection id="connectivity" label="Connectivity" controls={connectivityAvailable && connectivityControlsVisible ?
+        <label><input type="checkbox" checked={connectivityVisible} onChange={(event) => onConnectivityVisibleChange(event.currentTarget.checked)} />Connectivity</label> : undefined}>
+        {connectivityPanel}
+      </SliceSettingsSection>}
+    </SliceSettings>
+  </div>;
 }
 
 export const SliceToolbar = memo(SliceToolbarComponent);

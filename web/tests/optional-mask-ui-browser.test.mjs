@@ -22,12 +22,13 @@ test("the actual app offers unmasked slices and late T2 mask creation without an
   await page.route("**/api/**", async (route) => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (request.method() !== "GET") { writes++; await route.fulfill({ status: 409, json: { message: "Synthetic test: writes are blocked" } }); return; }
-    const payload = path === "/api/spaces" ? { activeId: "synthetic-image", limit: 5, spaces: [{ id: "synthetic-image", name: "Synthetic_T1map.nii.gz", kind: "image" }] }
+    const payload = path === "/api/spaces" ? { activeId: "synthetic-image", limit: 5, spaces: [{ id: "synthetic-image", name: "Synthetic_T1map.nii.gz", kind: "image" }, { id: "synthetic-fa", name: "Synthetic_FA.nii.gz", kind: "native" }] }
       : path === "/api/import/status" ? fixture
         : path === "/api/allen-registration/status" ? INITIAL_ALLEN_REGISTRATION_STATE
           : path === "/api/modalities/status" ? INITIAL_MODALITY_STATE
             : path === "/api/connectivity/status" ? INITIAL_CONNECTIVITY_STATE
               : path === "/api/dissection/stages" ? { series: null }
+                : path === "/api/dissection/import/status" ? { id: null, status: "idle", message: "", logTail: [], existingStages: [] }
                 : path === "/api/environment" ? environment
                   : path === "/api/tasks/status" ? { running: false, stopping: false, dissection: false } : null;
     if (payload) { await route.fulfill({ json: payload }); return; }
@@ -39,11 +40,55 @@ test("the actual app offers unmasked slices and late T2 mask creation without an
   });
   try {
     await page.goto(process.env.GAMEBRAIN_TEST_URL);
+    const quickSpace = page.getByRole("combobox", { name: "Native space", exact: true });
+    await quickSpace.waitFor();
+    assert.equal(await quickSpace.inputValue(), "synthetic-image");
+    assert.equal(await quickSpace.locator("option").count(), 2);
+    assert.equal(await quickSpace.isEnabled(), true);
     await page.getByRole("button", { name: "Imported image", exact: true }).click();
     await page.getByRole("button", { name: "Add T2 anatomical image", exact: true }).waitFor();
     assert.equal(await page.getByRole("checkbox", { name: "Brain only", exact: true }).isEnabled(), false);
     assert.equal(await page.getByRole("button", { name: "Whole brain", exact: true }).isEnabled(), false);
     assert.equal(brainMeshes, 0);
+    await page.getByRole("button", { name: "Help", exact: true }).click();
+    const helpOutput = fileURLToPath(new URL("../../.tmp-registration/guided-help/", import.meta.url));
+    await mkdir(helpOutput, { recursive: true });
+    await page.screenshot({ path: `${helpOutput}/menu.png` });
+    await page.getByRole("button", { name: /Dissection.*Import epochs/ }).click();
+    await page.getByRole("heading", { name: "Open your data", exact: true }).waitFor();
+    await page.getByRole("button", { name: "My data", exact: true }).click();
+    await page.locator(".my-data-dialog").getByRole("button", { name: "Import data", exact: true }).click();
+    const dataType = page.getByRole("combobox", { name: "Import data type", exact: true });
+    await page.getByRole("heading", { name: "Choose Dissection mesh", exact: true }).waitFor();
+    await dataType.selectOption("dissection");
+    await page.getByLabel("Dissection mesh files", { exact: true }).waitFor({ state: "attached" });
+    assert.equal(await page.locator(".my-data-dialog").count(), 0);
+    await page.locator(".help-step").getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("heading", { name: "Select the epoch files", exact: true }).waitFor();
+    await page.screenshot({ path: `${helpOutput}/step-desktop.png` });
+    let fileChoosers = 0; page.on("filechooser", () => { fileChoosers++; });
+    await page.getByRole("button", { name: "Focus highlighted control", exact: true }).click();
+    assert.equal(fileChoosers, 0);
+    await page.locator(".help-step").getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByText("Choose your mesh files first. The editable epoch list appears below the picker.", { exact: true }).waitFor();
+    assert.equal(await page.locator(".help-step").getByRole("button", { name: "Next", exact: true }).isEnabled(), false);
+    assert.equal(await page.getByRole("button", { name: "Skip step", exact: true }).isEnabled(), true);
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.waitForFunction(() => {
+      const bounds = document.querySelector(".help-step")?.getBoundingClientRect();
+      return bounds && bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+    });
+    const helpBounds = await page.locator(".help-step").boundingBox();
+    assert.ok(helpBounds.x >= 0 && helpBounds.x + helpBounds.width <= 390 && helpBounds.y + helpBounds.height <= 900);
+    await page.screenshot({ path: `${helpOutput}/step-mobile.png` });
+    await page.getByRole("button", { name: "Minimize walkthrough", exact: true }).click();
+    assert.ok((await page.locator(".help-step").boundingBox()).height < 100);
+    await page.getByRole("button", { name: "Expand walkthrough", exact: true }).click();
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".help-step").count(), 0);
+    assert.equal(await page.locator(".data-import-dialog").count(), 1);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator(".data-import-dialog > header button").click();
     await page.getByRole("button", { name: "Add T2 anatomical image", exact: true }).click();
     const select = page.locator(".modalities-dialog .import-image-type select");
     await select.waitFor();
@@ -62,6 +107,26 @@ test("the actual app offers unmasked slices and late T2 mask creation without an
     await page.setViewportSize({ width: 390, height: 900 });
     assert.equal(await page.locator(".registration-dialog").evaluate((element) => element.scrollWidth > element.clientWidth + 2), false);
     await page.screenshot({ path: `${output}/generic-import-mobile.png` });
+    await page.locator(".registration-dialog .dialog-close").click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: "Help", exact: true }).click();
+    await page.getByRole("button", { name: /Connectivity.*Find experiments/ }).click();
+    await page.locator("[data-tour='connectivity-entry']").click();
+    await page.getByRole("heading", { name: "Explore injections in 3D", exact: true }).waitFor();
+    await page.locator("[data-tour='explore-injections']").click();
+    await page.getByRole("heading", { name: "Choose an injection point", exact: true }).waitFor();
+    assert.equal(await page.locator(".experiment-explorer-panel").count(), 1);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Help", exact: true }).click();
+    await page.getByRole("button", { name: /Extract values.*Measure registered/ }).click();
+    await page.getByRole("heading", { name: "Open a native image", exact: true }).waitFor();
+    await page.locator("[data-tour='native-view']").click();
+    await page.getByRole("heading", { name: "Open My data", exact: true }).waitFor();
+    await page.locator("[data-help-entry='my-data']").click();
+    await page.getByRole("heading", { name: "Choose a scalar map", exact: true }).waitFor();
+    assert.equal(await page.locator(".my-data-dialog").count(), 1);
+    assert.equal(await page.locator(".data-import-dialog").count(), 0);
+    await page.keyboard.press("Escape");
     assert.equal(writes, 0);
     assert.deepEqual(errors, []);
   } catch (error) {

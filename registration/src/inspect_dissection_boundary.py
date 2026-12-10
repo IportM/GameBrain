@@ -66,6 +66,10 @@ def inspect(directory: Path, stage: str, max_candidates=8):
     if not re.fullmatch(r"\d{2}[a-z]?", stage):
         raise ValueError("Invalid stage identifier.")
     folder = directory / "prepared" / ("pilot" if stage == "01" else f"stages/{stage}")
+    return inspect_folder(folder, stage, max_candidates)
+
+
+def inspect_folder(folder: Path, stage: str, max_candidates=64):
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf8"))
     source = folder / "model.glb"
     if manifest["stage"] != stage or source.stat().st_size != manifest["bytes"]:
@@ -85,6 +89,7 @@ def inspect(directory: Path, stage: str, max_candidates=8):
     temporary.replace(target)
     print(f"[OK] {report['components']} boundary components; {len(report['candidates'])} candidates exported", flush=True)
     print("[OK] No geometry or texture modified. Reload the site to inspect candidates.", flush=True)
+    return report
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ import {
 import InteractiveSlice, { type ConnectivityInspection } from "./InteractiveSlice";
 import AddNativeDataDialog from "./AddNativeDataDialog";
 import MyDataDialog from "./MyDataDialog";
+import GuidedHelp from "./GuidedHelp";
+import NativeSpaceSwitcher from "./NativeSpaceSwitcher";
 import PerformanceDialog from "./PerformanceDialog";
 import { viewerPerformance } from "./viewerPerformance";
 import { useSpaceSetting } from "./useSpaceSetting";
@@ -160,14 +162,21 @@ export default function App() {
   const selectedDetailedRegionId = primarySelection?.detailed ? primarySelection.id : null;
   const [isolatedRegionId, setIsolatedRegionId] = useState<number | null>(null);
   const [activePlane, setActivePlane] = useSpaceSetting<SlicePlane>("activePlane", "coronal");
-  const [dissectionSeries, setDissectionSeries] = useState<DissectionSeries | null>(null);
+  const [personalDissectionSeries, setDissectionSeries] = useState<DissectionSeries | null>(null);
+  const [referenceDissections, setReferenceDissections] = useState<DissectionSeries[]>([]);
+  const [dissectionSpecimenId, setDissectionSpecimenId] = useState<string | null>(null);
+  const dissectionEpochs = useRef<Record<string, string>>({});
+  const dissectionSpecimens = useMemo(() => [...(personalDissectionSeries ? [{ ...personalDissectionSeries, name: "My dissection" }] : []), ...referenceDissections], [personalDissectionSeries, referenceDissections]);
+  const dissectionSeries = dissectionSpecimens.find((series) => series.id === dissectionSpecimenId) ?? dissectionSpecimens[0] ?? null;
+  const [dissectionClosureColor, setDissectionClosureColor] = useState("#929e9e");
   const [dissectionActive, setDissectionActive] = useState(false);
-  const [dissectionFormat, setDissectionFormat] = useState<"glb" | "obj">("glb");
   const [dissectionInitialStage, setDissectionInitialStage] = useState<string | undefined>();
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/dissection/stages", { signal: controller.signal }).then((response) => response.ok ? response.json() : null)
       .then((data) => { if (!controller.signal.aborted) setDissectionSeries(data?.series ?? null); }).catch(() => undefined);
+    void fetch("/api/dissection/specimens", { signal: controller.signal }).then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (!controller.signal.aborted) setReferenceDissections(Array.isArray(data?.specimens) ? data.specimens : []); }).catch(() => undefined);
     return () => controller.abort();
   }, []);
   const [sliceResolution, setSliceResolution] = useSpaceSetting<SliceResolution>("sliceResolution", 25);
@@ -261,7 +270,6 @@ export default function App() {
   const [modalityUploadProgress, setModalityUploadProgress] = useState<TaskProgress | null>(null);
   const [activeModalityId, setActiveModalityId] = useSpaceSetting<string | null>("activeModalityId", null);
   const modalityWindowInitialized = useRef(activeModalityId);
-  const [compareSlices, setCompareSlices] = useState(false);
   const [registrationQC, setRegistrationQC] = useState(false);
   const [loadedModalitySlice, setLoadedModalitySlice] = useState<{
     key: string;
@@ -963,6 +971,7 @@ export default function App() {
   };
 
   const openImageTask = (task: ImageTask) => {
+    if (task === "image") setDataImportKind("image");
     setMyDataOpen(false);
     setAddDataOpen(false);
     setRegistrationOpen(task === "image");
@@ -997,6 +1006,7 @@ export default function App() {
     setRegionExportOpen(false);
   }, []);
   const openMyData = () => { closeTaskDialogs(); setMyDataOpen(true); };
+  const openDataImport = () => { closeTaskDialogs(); setDataImportKind("image"); setRegistrationOpen(true); };
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/spaces", { signal: controller.signal, cache: "no-store" }).then(async (response) => {
@@ -1311,7 +1321,6 @@ export default function App() {
   useEffect(() => {
     setModalityCreatesMask(false);
     if (!registrationState.hasViewerAssets) {
-      setCompareSlices(false);
       setRegistrationQC(false);
       setModalityState(INITIAL_MODALITY_STATE);
       return;
@@ -1907,7 +1916,7 @@ export default function App() {
 
   const resetEntireSession = async () => {
     const confirmed = window.confirm(
-      "Delete ALL native spaces, attached data, registrations and connectivity calculations? This cannot be undone.",
+      "Delete ALL native spaces, attached data, registrations, connectivity calculations and personal dissection data? Built-in reference specimens will be kept. This cannot be undone.",
     );
     if (!confirmed) return;
     try {
@@ -1956,14 +1965,89 @@ export default function App() {
     onRemove={(entry) => setSelectedRegions((current) => current.filter((item) => regionSelectionKey(item) !== regionSelectionKey(entry)))}
     regionById={detailedStructureById} />;
 
+  const renderSliceToolbar = (native = false) => (
+          <SliceToolbar
+            onProjectConnectivity={() => openImageTask("connectivity")}
+            inspectionMode={native || (viewerSource === "subject" && registrationQC && subjectAnnotationsAvailable)}
+            orientationVisible={!native}
+            onExploreExperiments={exploreExperiments}
+            onReturnToExperiment={() => {
+              setExperimentExplorerEnabled(false);
+              setHoveredExperiment(null);
+              setConnectivityVisible(true);
+            }}
+            library={
+              <ConnectivityLibrary
+                experiments={downloadedConnectivity}
+                activeId={connectivityState.experimentId}
+                disabled={connectivityState.status === "running" || connectivityState.nativeStatus === "running"}
+                error={connectivityLibraryError}
+                onSelect={(id) => {
+                  const metadata = downloadedConnectivity.find((entry) => entry.id === id)?.metadata
+                    ?? experimentCatalogue.find((entry) => entry.id === id);
+                  void startConnectivity(id, metadata ?? undefined);
+                }}
+              />
+            }
+            activePlane={activePlane}
+            connectivityAvailable={connectivityAvailableForSource}
+            connectivityControlsVisible={!experimentExplorerActive}
+            connectivityOpacity={connectivityOpacity}
+            connectivityState={connectivityState}
+            connectivityThreshold={connectivityThreshold}
+            connectivityVisible={connectivityVisible}
+            injectionVisible={injectionVisible}
+            modalityControlsVisible={viewerSource === "subject" && !registrationQC && activeModality !== null}
+            modalityInverted={modalityInverted}
+            modalityMax={modalityMax}
+            modalityMin={modalityMin}
+            modalityPalette={modalityPalette}
+            projectionVisible={projectionVisible}
+            showAllenRegionColors={showAllenRegionColors}
+            showBrainOnly={showBrainOnly}
+            brainMaskAvailable={viewerSource !== "subject" || importedManifest?.mask_available !== false}
+            showImportedAnnotations={showImportedAnnotations}
+            showImportedMask={showImportedMask}
+            sliceResolution={sliceResolution}
+            subjectAnnotationsAvailable={subjectAnnotationsAvailable}
+            viewerSource={viewerSource}
+            onConnectivityOpacityChange={setConnectivityOpacity}
+            onConnectivityThresholdChange={setConnectivityThreshold}
+            onConnectivityVisibleChange={setConnectivityVisible}
+            onInjectionVisibleChange={setInjectionVisible}
+            onModalityInvertedChange={setModalityInverted}
+            onModalityMaxChange={setModalityMax}
+            onModalityMinChange={setModalityMin}
+            onModalityPaletteChange={setModalityPalette}
+            onModalitySettingsReset={() => {
+              if (activeModality) {
+                setModalityMin(activeModality.percentiles[0]);
+                setModalityMax(activeModality.percentiles[1]);
+              }
+              setModalityPalette("gray");
+              setModalityInverted(false);
+            }}
+            onPlaneChange={changeActivePlane}
+            onProjectionVisibleChange={setProjectionVisible}
+            onResolutionChange={changeSliceResolution}
+            onShowAllenRegionColorsChange={setShowAllenRegionColors}
+            onShowBrainOnlyChange={setShowBrainOnly}
+            onShowImportedAnnotationsChange={setShowImportedAnnotations}
+            onShowImportedMaskChange={setShowImportedMask}
+          />
+  );
+
   return (
     <main className="app-shell" inert={stoppingTasks} aria-busy={stoppingTasks}>
       <header className="topbar">
+        <div className="topbar-heading">
+        <GuidedHelp />
         <div className="title-block">
           <p className="eyebrow">
             {dissectionActive ? "Photogrammetry" : viewerSource === "subject" ? t("Image NIfTI importée") : t(`Allen Mouse Brain Atlas / ${sliceResolution} um`)}
           </p>
           <h1>{dissectionActive ? "Dissection" : t("Atlas anatomique")}</h1>
+        </div>
         </div>
         <div className="topbar-actions">
           {(registrationState.hasViewerAssets || dissectionSeries) && (
@@ -1975,6 +2059,7 @@ export default function App() {
                 type="button"
               >{t("Allen")}</button>
               {registrationState.hasViewerAssets && <button
+                data-tour="native-view"
                 aria-pressed={!dissectionActive && viewerSource === "subject"}
                 className={!dissectionActive && viewerSource === "subject" ? "is-active" : undefined}
                 onClick={() => {
@@ -1984,27 +2069,31 @@ export default function App() {
                 }}
                 type="button"
               >{t("Image importée")}</button>}
-              {dissectionSeries && (["glb", "obj"] as const).map((format) => <button key={format} type="button"
-                aria-pressed={dissectionActive && dissectionFormat === format} className={dissectionActive && dissectionFormat === format ? "is-active" : undefined}
-                onClick={() => { setDissectionFormat(format); setDissectionActive(true); }}>Dissection {format.toUpperCase()}</button>)}
+              {dissectionSeries && <button type="button"
+                aria-pressed={dissectionActive} className={dissectionActive ? "is-active" : undefined}
+                onClick={() => setDissectionActive(true)}>Dissection</button>}
             </div>
           )}
           {!dissectionActive && <button
+            data-tour="connectivity-entry"
             className={`global-reset-button connectivity-button${connectivityVisible ? " is-active" : ""}`}
             type="button"
             onClick={() => setConnectivityOpen(true)}
           >{t("Connectivité")}</button>}
+          {!dissectionActive && <NativeSpaceSwitcher library={spaceLibrary} busy={imageWorkBusy || serverTasksRunning || regionStatisticsPending || regionExportPending || spaceSwitching} onSelect={(id) => void activateNativeSpace(id)} />}
+          {spaceError && !myDataOpen && <span role="alert" className="stop-tasks-error">{spaceError}</span>}
           {stopTasksError && <span role="alert" className="stop-tasks-error">{stopTasksError}</span>}
           {!registrationState.hasViewerAssets || dissectionActive ? (
             <button
               className="registration-button"
+              data-tour="data-entry"
               type="button"
               onClick={() => { if (dissectionActive) setDataImportKind("dissection"); setRegistrationOpen(true); }}
             >
               Import data
             </button>
           ) : (
-            <button type="button" className="registration-button my-data-button" onClick={openMyData}>
+            <button type="button" data-tour="data-entry" data-help-entry="my-data" className="registration-button my-data-button" onClick={openMyData}>
               My data<span className={`image-menu-status${subjectAnnotationsAvailable ? " is-ready" : ""}${allenRegistrationState.status === "running" ? " is-running" : ""}`} aria-hidden="true" />
             </button>
           )}
@@ -2013,6 +2102,7 @@ export default function App() {
               className="global-reset-button"
               type="button"
               onClick={openRegionExport}
+              data-tour="export-values"
             >{t("Exporter les valeurs")}</button>
           )}
           <details className="image-menu session-menu" ref={sessionMenuRef}>
@@ -2047,12 +2137,12 @@ export default function App() {
       {myDataOpen && registrationState.hasViewerAssets && <MyDataDialog image={registrationState} registration={allenRegistrationState}
         modalities={modalityState.modalities} busy={imageWorkBusy || serverTasksRunning || regionStatisticsPending || regionExportPending || spaceSwitching} onClose={() => setMyDataOpen(false)}
         spaces={spaceLibrary} spaceError={spaceError} switching={spaceSwitching} onActivateSpace={(id) => void activateNativeSpace(id)}
-        onViewReference={() => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(null); setCompareSlices(false); setRegistrationQC(false); closeTaskDialogs(); }}
-        onImportSpace={() => { closeTaskDialogs(); setDataImportKind("image"); setRegistrationOpen(true); }}
+        onViewReference={() => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(null); setRegistrationQC(false); closeTaskDialogs(); }}
+        onImportSpace={openDataImport} onImportData={openDataImport}
         onAdd={() => { closeTaskDialogs(); if (registrationState.viewerManifest?.import_mode === "native") setAddDataOpen(true); else setModalitiesOpen(true); }}
         onRegistration={() => openImageTask("atlas")}
         onDeleteReference={() => { if (window.confirm("Remove ONLY this native space and its attached data? Other spaces will be kept.")) { closeTaskDialogs(); void deleteImportedImage(); } }}
-        onViewModality={(id) => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(id); setCompareSlices(false); setRegistrationQC(false); closeTaskDialogs(); }}
+        onViewModality={(id) => { setDissectionActive(false); setViewerSource("subject"); setActiveModalityId(id); setRegistrationQC(false); closeTaskDialogs(); }}
         onDeleteModality={(id) => { if (window.confirm("Remove this modality and its generated data?")) void deleteModality(id); }} />}
       {registrationOpen && (
         <div className="registration-overlay" role="presentation">
@@ -2073,17 +2163,24 @@ export default function App() {
                 onClick={() => setRegistrationOpen(false)}
               >{t("×")}</button>
             </header>
-            <label className="data-import-kind"><span>Data type</span><select aria-label="Import data type" value={dataImportKind} disabled={imageWorkBusy}
+            <label className="data-import-kind" data-tour="import-kind"><span>Data type</span><select aria-label="Import data type" value={dataImportKind} disabled={imageWorkBusy}
               onChange={(event) => setDataImportKind(event.currentTarget.value as "image" | "dissection")}>
               <option value="image">Reference image (NIfTI)</option><option value="dissection">Dissection mesh</option>
             </select></label>
             {dataImportKind === "dissection" ? <DissectionImportPanel disabled={imageWorkBusy} onClose={() => setRegistrationOpen(false)} onStop={() => void stopAllTasks()}
-              onOpen={async (stage) => {
+              onOpen={async (stage, specimen) => {
+                if (specimen) {
+                  const response = await fetch("/api/dissection/specimens", { cache: "no-store" });
+                  const result = await response.json() as { specimens?: DissectionSeries[] };
+                  if (!response.ok || !result.specimens?.some((entry) => entry.id === specimen)) throw new Error("Reference surfaces unavailable.");
+                  setReferenceDissections(result.specimens); setDissectionSpecimenId(specimen); setDissectionActive(true); setRegistrationOpen(false);
+                  return;
+                }
                 const response = await fetch("/api/dissection/stages", { cache: "no-store" });
                 const result = await response.json() as { series: DissectionSeries | null };
                 if (!response.ok || !result.series) throw new Error("Dissection surfaces unavailable.");
                 setDissectionInitialStage(stage ?? result.series.stages.at(-1)?.stage);
-                setDissectionSeries(result.series); setDissectionActive(true); setRegistrationOpen(false);
+                setDissectionSeries(result.series); setDissectionSpecimenId(result.series.id); setDissectionActive(true); setRegistrationOpen(false);
               }} /> : <>
             <div className="registration-dialog-body">
               {registrationState.hasViewerAssets && <button type="button" className="workflow-text-action" onClick={openMyData}><ArrowLeft size={14} />My data</button>}
@@ -2643,6 +2740,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={exploreExperiments}
+                data-tour="explore-injections"
               >{t("Explorer les injections en 3D")}</button>
               {connectivityState.hasViewerAssets && (
                 <button
@@ -2698,11 +2796,30 @@ export default function App() {
         </div>
       )}
       {dissectionActive && dissectionSeries ? <Suspense fallback={<p role="status">Loading surface viewer…</p>}>
-        <DissectionViewer key={`${dissectionSeries.id}:${dissectionSeries.revision}`} series={dissectionSeries} format={dissectionFormat} initialStage={dissectionInitialStage} cameraViews={cameraViews} resetRevision={cameraResetRevision}
+        <DissectionViewer key={`${dissectionSeries.id}:${dissectionSeries.revision}`} series={dissectionSeries} initialStage={dissectionEpochs.current[dissectionSeries.id] ?? (dissectionSeries.reference ? undefined : dissectionInitialStage)} cameraViews={cameraViews} resetRevision={cameraResetRevision}
+          onEpochChange={(stage) => { dissectionEpochs.current[dissectionSeries.id] = stage; }}
+          specimenControls={<label className="dissection-specimen-choice">Specimen<select aria-label="Dissection specimen" value={dissectionSeries.id} disabled={imageWorkBusy || serverTasksRunning}
+            onChange={(event) => setDissectionSpecimenId(event.currentTarget.value)}>{dissectionSpecimens.map((series) => <option key={series.id} value={series.id}>{series.name ?? series.id}</option>)}</select></label>}
+          busy={imageWorkBusy} closureColor={dissectionClosureColor} onClosureColor={setDissectionClosureColor}
+          onPrepareClosure={async () => {
+            const epochs = dissectionSeries.stages.map((stage) => dissectionSeries.reference ? { stage: stage.stage } : { stage: stage.stage, imported: stage.model_url.startsWith("/api/dissection/imported/") });
+            const response = await fetch("/api/dissection/import/closure", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ epochs, ...(dissectionSeries.reference ? { specimen: dissectionSeries.id } : {}) }) });
+            const result = await response.json() as { message?: string };
+            if (!response.ok) throw new Error(result.message || "Could not prepare visual closure.");
+            setDataImportKind("dissection"); setRegistrationOpen(true);
+          }}
           onCenter={() => setCameraResetRevision((current) => current + 1)} collapsed={sidebarCollapsed} onCollapse={() => setSidebarCollapsed((current) => !current)} />
       </Suspense> : viewerSource === "subject" && registrationState.viewerManifest?.native
         ? <Suspense fallback={<p role="status">Loading image…</p>}>
           <NativeViewer key={`${registrationState.finishedAt}:${registrationState.viewerManifest.native.fa?.version ?? ""}`} manifest={registrationState.viewerManifest}
+            connectivityControls={subjectAnnotationsAvailable ? renderSliceToolbar(true) : undefined}
+            connectivityVisible={connectivityVisible && connectivityState.hasNativeViewerAssets}
+            onConnectivityVisibleChange={connectivityState.hasNativeViewerAssets ? setConnectivityVisible : undefined}
+            connectivity={subjectAnnotationsAvailable && connectivityVisible && connectivityState.hasNativeViewerAssets ? {
+              manifest: connectivityState.nativeViewerManifest, opacity: connectivityOpacity, threshold: connectivityThreshold,
+              projectionUrl: projectionVisible ? nativeConnectivityVolumeUrl("projection", connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt) : undefined,
+              injectionUrl: injectionVisible ? nativeConnectivityVolumeUrl("injection", connectivityState.finishedAt, connectivityState.experimentId, connectivityState.nativeFinishedAt) : undefined,
+            } : undefined}
             cameraViews={cameraViews} cameraResetRevision={cameraResetRevision} workspaceResetRevision={sceneResetKey}
             onCenterCamera={() => setCameraResetRevision((current) => current + 1)}
             annotationsVisible={showImportedAnnotations} onAnnotationsVisibleChange={setShowImportedAnnotations}
@@ -2966,25 +3083,19 @@ export default function App() {
             <div>
               <p className="panel-kicker">
                 {viewerSource === "subject"
-                  ? t(`${compareSlices || registrationQC ? t("Image importée") : activeModality?.name ?? t("Image importée")} · espace natif · ${Math.round(activeSliceSpacingMm * 1000)} µm`)
+                  ? t(`${registrationQC ? t("Image importée") : activeModality?.name ?? t("Image importée")} · espace natif · ${Math.round(activeSliceSpacingMm * 1000)} µm`)
                   : t("Reference et annotations")}
               </p>
               <h2>{t(activeSlice.title)}</h2>
             </div>
-            {viewerSource === "subject" && modalityState.modalities.length > 0 && (
-              <button type="button" className={`comparison-toggle${compareSlices ? " is-active" : ""}`}
-                aria-pressed={compareSlices} onClick={() => { setCompareSlices((value) => !value); setRegistrationQC(false); }}>
-                {t(compareSlices ? "Vue simple" : "Comparer")}
-              </button>
-            )}
             {viewerSource === "subject" && subjectAnnotationsAvailable && (
-              <button type="button" className={`comparison-toggle${registrationQC ? " is-active" : ""}`}
-                aria-pressed={registrationQC} onClick={() => { setRegistrationQC((value) => !value); setCompareSlices(false); }}>
+              <button type="button" data-tour="check-registration" className={`comparison-toggle${registrationQC ? " is-active" : ""}`}
+                aria-pressed={registrationQC} onClick={() => setRegistrationQC((value) => !value)}>
                 {t(registrationQC ? "Fermer la vérification" : "Vérifier le recalage")}
               </button>
             )}
-            {viewerSource === "subject" && !compareSlices && !registrationQC && modalityState.modalities.length > 0 && (
-              <label className="slice-volume-selector">
+            {viewerSource === "subject" && !registrationQC && modalityState.modalities.length > 0 && (
+              <label className="slice-volume-selector" data-tour={activeModality ? "scalar-volume" : undefined}>
                 <span>{t("Volume")}</span>
                 <select
                   value={activeModalityId ?? "rare"}
@@ -3010,74 +3121,7 @@ export default function App() {
                 {(sliceIndex * activeSliceSpacingMm).toFixed(2)} {t("mm")}</span>
             </div>
           </header>
-          <SliceToolbar
-            onProjectConnectivity={() => openImageTask("connectivity")}
-            inspectionMode={viewerSource === "subject" && registrationQC && subjectAnnotationsAvailable}
-            onExploreExperiments={exploreExperiments}
-            onReturnToExperiment={() => {
-              setExperimentExplorerEnabled(false);
-              setHoveredExperiment(null);
-              setConnectivityVisible(true);
-            }}
-            library={
-              <ConnectivityLibrary
-                experiments={downloadedConnectivity}
-                activeId={connectivityState.experimentId}
-                disabled={connectivityState.status === "running" || connectivityState.nativeStatus === "running"}
-                error={connectivityLibraryError}
-                onSelect={(id) => {
-                  const metadata = downloadedConnectivity.find((entry) => entry.id === id)?.metadata
-                    ?? experimentCatalogue.find((entry) => entry.id === id);
-                  void startConnectivity(id, metadata ?? undefined);
-                }}
-              />
-            }
-            activePlane={activePlane}
-            connectivityAvailable={connectivityAvailableForSource}
-            connectivityControlsVisible={!experimentExplorerActive}
-            connectivityOpacity={connectivityOpacity}
-            connectivityState={connectivityState}
-            connectivityThreshold={connectivityThreshold}
-            connectivityVisible={connectivityVisible}
-            injectionVisible={injectionVisible}
-            modalityControlsVisible={viewerSource === "subject" && !compareSlices && !registrationQC && activeModality !== null}
-            modalityInverted={modalityInverted}
-            modalityMax={modalityMax}
-            modalityMin={modalityMin}
-            modalityPalette={modalityPalette}
-            projectionVisible={projectionVisible}
-            showAllenRegionColors={showAllenRegionColors}
-            showBrainOnly={showBrainOnly}
-            brainMaskAvailable={viewerSource !== "subject" || importedManifest?.mask_available !== false}
-            showImportedAnnotations={showImportedAnnotations}
-            showImportedMask={showImportedMask}
-            sliceResolution={sliceResolution}
-            subjectAnnotationsAvailable={subjectAnnotationsAvailable}
-            viewerSource={viewerSource}
-            onConnectivityOpacityChange={setConnectivityOpacity}
-            onConnectivityThresholdChange={setConnectivityThreshold}
-            onConnectivityVisibleChange={setConnectivityVisible}
-            onInjectionVisibleChange={setInjectionVisible}
-            onModalityInvertedChange={setModalityInverted}
-            onModalityMaxChange={setModalityMax}
-            onModalityMinChange={setModalityMin}
-            onModalityPaletteChange={setModalityPalette}
-            onModalitySettingsReset={() => {
-              if (activeModality) {
-                setModalityMin(activeModality.percentiles[0]);
-                setModalityMax(activeModality.percentiles[1]);
-              }
-              setModalityPalette("gray");
-              setModalityInverted(false);
-            }}
-            onPlaneChange={changeActivePlane}
-            onProjectionVisibleChange={setProjectionVisible}
-            onResolutionChange={changeSliceResolution}
-            onShowAllenRegionColorsChange={setShowAllenRegionColors}
-            onShowBrainOnlyChange={setShowBrainOnly}
-            onShowImportedAnnotationsChange={setShowImportedAnnotations}
-            onShowImportedMaskChange={setShowImportedMask}
-          />
+          {renderSliceToolbar()}
           <SliceComparison
             referenceName={registrationState.fileName}
             orientation={viewerSource === "allen" ? activePlane : undefined}
@@ -3085,7 +3129,7 @@ export default function App() {
             viewerSource={viewerSource}
             qcEnabled={viewerSource === "subject" && registrationQC && subjectAnnotationsAvailable}
             qcRevision={allenRegistrationState.finishedAt}
-            enabled={viewerSource === "subject" && compareSlices && modalityState.modalities.length > 0}
+            enabled={false}
             modalities={modalityState.modalities}
             activeId={activeModalityId}
             revision={registrationState.finishedAt}

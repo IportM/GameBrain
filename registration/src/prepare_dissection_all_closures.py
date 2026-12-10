@@ -11,6 +11,7 @@ import numpy as np
 
 from prepare_dissection_closure import cap_surface, save_closure
 from prepare_dissection_closure_series import current_report, write_json
+from inspect_dissection_boundary import inspect_folder
 
 
 def close_candidate(candidate):
@@ -43,6 +44,37 @@ def close_candidate(candidate):
         combined["indices"].extend(index + offset for index in part["indices"])
         combined["bridged_gap_source_units"] += part["bridged_gap_source_units"]
     return combined
+
+
+def prepare_folder(folder, stage):
+    """Prepare display-only caps for an import; leave model and texture bytes untouched."""
+    manifest = json.loads((folder / "manifest.json").read_text(encoding="utf8"))
+    report = inspect_folder(folder, stage, max_candidates=64)
+    surfaces, unresolved = [], []
+    vertices = indices = 0
+    for candidate in report["candidates"]:
+        try:
+            surface = close_candidate(candidate)
+            if surface is None:
+                continue
+            count, index_count = len(surface["positions"]) // 3, len(surface["indices"])
+            if vertices + count > 200_000 or indices + index_count > 1_200_000:
+                raise ValueError("Visual closure exceeds viewer geometry limits")
+            vertices += count
+            indices += index_count
+            surfaces.append(surface)
+        except ValueError as error:
+            unresolved.append({"candidate_id": candidate["id"], "reason": str(error)})
+    if report["components"] > len(report["candidates"]):
+        unresolved.append({"reason": "More than 64 contours; additional openings require review"})
+    if surfaces:
+        save_closure(folder, stage, manifest, (folder / "boundary.json").read_bytes(), surfaces)
+    summary = {"status": "partial" if unresolved else "prepared" if surfaces else "none",
+               "closed": len(surfaces), "unresolved": unresolved}
+    manifest["visual_closure"] = summary
+    write_json(folder / "manifest.json", manifest)
+    print(f"[INFO] Epoch {stage}: {len(surfaces)} visual caps; {len(unresolved)} unresolved contours. Review before use.", flush=True)
+    return summary
 
 
 def prepare_all(directory):
@@ -106,7 +138,15 @@ def prepare_all(directory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mesh-dir", type=Path, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--mesh-dir", type=Path)
+    group.add_argument("--folder", type=Path)
+    parser.add_argument("--stage")
     args = parser.parse_args()
+    if args.folder:
+        if not args.stage or not re.fullmatch(r"\d{2}[a-z]?", args.stage):
+            parser.error("A valid --stage is required with --folder")
+        prepare_folder(args.folder, args.stage)
+        raise SystemExit(0)
     result = prepare_all(args.mesh_dir)
     raise SystemExit(any(item["status"] == "error" for item in result["stages"]))

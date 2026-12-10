@@ -9,5 +9,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["vite.config.ts", "server/**/*.ts", "src/environmentTypes.ts", "src/taskProgress.ts", "src/dissectionData.ts", "src/dissectionImport.ts"]
+  "include": ["vite.config.ts", "server/**/*.ts", "src/environmentTypes.ts", "src/taskProgress.ts", "src/dissectionData.ts", "src/dissectionImport.ts", "src/dissectionBoundary.ts", "src/dissectionAnnotations.ts", "src/dissectionTractography.ts", "src/bradiphoSpecimens.ts"]
 }

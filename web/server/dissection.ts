@@ -2,8 +2,11 @@ import { createReadStream, existsSync, readFileSync, readdirSync, statSync } fro
 import { resolve } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dissectionFrame, type DissectionStage } from "../src/dissectionData";
-import { importedDissectionRoot } from "./dissectionImport";
+import { importedDissectionRoot, referenceDissectionRoot } from "./dissectionImport";
 import { dissectionSource, dissectionObjPreview } from "./dissectionSources";
+import { serveBradiphoAnnotations } from "./bradiphoAnnotations";
+import { serveBradiphoTractography } from "./bradiphoTractography";
+import { BRADIPHO_SPECIMENS, type BradiphoSpecimenId } from "../src/bradiphoSpecimens";
 
 const stagePattern = /^\d{2}[a-z]?$/;
 const folderFor = (stage: string) => stage === "01" ? "pilot" : `stages/${stage}`;
@@ -33,9 +36,9 @@ function completeSeries(imported: DissectionStage[], prepared: DissectionStage[]
   return [...stages.values()].sort((a, b) => a.stage.localeCompare(b.stage));
 }
 
-function stagesAt(root: string, imported = false) {
-  const prepared = imported ? importedDissectionRoot(root) : resolve(root, "Mesh/prepared");
-  const base = imported ? "/api/dissection/imported/stages" : "/api/dissection/stages";
+function stagesAt(root: string, imported = false, reference: BradiphoSpecimenId | false = false) {
+  const prepared = reference ? referenceDissectionRoot(root, reference) : imported ? importedDissectionRoot(root) : resolve(root, "Mesh/prepared");
+  const base = reference ? `/api/dissection/reference/${reference}/stages` : imported ? "/api/dissection/imported/stages" : "/api/dissection/stages";
   let ids = ["01"];
   try { ids = ids.concat(readdirSync(resolve(prepared, "stages")).filter((id) => stagePattern.test(id) && id !== "01")); } catch { /* No prepared series yet. */ }
   return ids.sort().flatMap((stage) => {
@@ -43,11 +46,12 @@ function stagesAt(root: string, imported = false) {
       const directory = resolve(prepared, folderFor(stage));
       const metadata = JSON.parse(readFileSync(resolve(directory, "manifest.json"), "utf8"));
       if (metadata.version !== 2 || metadata.stage !== stage || statSync(resolve(directory, "model.glb")).size !== metadata.bytes) return [];
+      if (reference && (metadata.specimen !== reference || metadata.bradipho_preparation !== 1)) return [];
       dissectionFrame([metadata]);
       let preview;
       try {
         const candidate = JSON.parse(readFileSync(resolve(directory, "preview/manifest.json"), "utf8"));
-        if (candidate.version === 2 && candidate.quality === "preview" && candidate.stage === stage && statSync(resolve(directory, "preview/model.glb")).size === candidate.bytes) {
+        if (candidate.version === 2 && candidate.quality === "preview" && candidate.stage === stage && (!reference || (candidate.specimen === reference && candidate.bradipho_preparation === 1)) && statSync(resolve(directory, "preview/model.glb")).size === candidate.bytes) {
           dissectionFrame([candidate]);
           const objPreview = dissectionObjPreview(resolve(directory, "preview"), candidate);
           const obj = objPreview ? { model_url: `${base}/${stage}/preview.obj`, material_url: `${base}/${stage}/preview.mtl`, texture_url: `${base}/${stage}/preview-texture`, bytes: objPreview.bytes } : undefined;
@@ -56,7 +60,7 @@ function stagesAt(root: string, imported = false) {
       } catch { /* Full quality remains available without a preview. */ }
       const boundary_url = existsSync(resolve(directory, "boundary.json")) ? `${base}/${stage}/boundary.json` : undefined;
       const closure_url = existsSync(resolve(directory, "closure.json")) ? `${base}/${stage}/closure.json` : undefined;
-      const source = dissectionSource(root, metadata, imported);
+      const source = reference ? null : dissectionSource(root, metadata, imported);
       const obj = source ? { model_url: `${base}/${stage}/source.obj`, material_url: `${base}/${stage}/source.mtl`, texture_url: `${base}/${stage}/source-texture`, bytes: source.bytes } : undefined;
       return [{ ...metadata, obj, preview, boundary_url, closure_url, model_url: `${base}/${stage}/model.glb` } as DissectionStage];
     } catch { return []; }
@@ -64,7 +68,38 @@ function stagesAt(root: string, imported = false) {
 }
 
 export function serveDissection(request: IncomingMessage, response: ServerResponse, projectRoot: string) {
+  if (serveBradiphoAnnotations(request, response, projectRoot)) return true;
+  if (serveBradiphoTractography(request, response, projectRoot)) return true;
   const path = request.url?.split("?")[0];
+  if (request.method === "GET" && path === "/api/dissection/specimens") {
+    const specimens = BRADIPHO_SPECIMENS.flatMap((definition) => {
+      const stages = stagesAt(projectRoot, false, definition.id);
+      return stages.length ? [{ id: definition.id, name: definition.name, reference: true, hemisphere: definition.hemisphere,
+        revision: stages.map((entry) => `${entry.stage}:${entry.bytes}:${entry.texture_sha256}:${entry.preview?.bytes ?? 0}:${entry.closure_url ?? ""}:${entry.boundary_url ?? ""}`).join("|"), stages,
+        attribution: { label: "BraDiPho - FBK / ASUIT - Vavassori et al. (2025)", url: "https://doi.org/10.1038/s41467-025-64788-y", license: "CC BY-NC-SA 4.0", licenseUrl: "https://creativecommons.org/licenses/by-nc-sa/4.0/" },
+      }] : [];
+    });
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Type", "application/json; charset=utf-8");
+    response.end(JSON.stringify({ specimens }));
+    return true;
+  }
+  const referenceAsset = path?.match(/^\/api\/dissection\/reference\/(bradipho-0[12])\/stages\/(\d{2}[a-z]?)\/(model\.glb|preview\.glb|boundary\.json|closure\.json)$/);
+  if (request.method === "GET" && referenceAsset) {
+    const [, specimen, stage, asset] = referenceAsset;
+    const directory = resolve(referenceDissectionRoot(projectRoot, specimen), folderFor(stage), asset === "preview.glb" ? "preview" : ".");
+    response.setHeader("Cache-Control", "no-store");
+    try {
+      const report = asset.endsWith(".json");
+      const model = resolve(directory, "model.glb");
+      const file = report ? resolve(directory, asset) : model;
+      const metadata = JSON.parse(readFileSync(resolve(directory, "manifest.json"), "utf8"));
+      if (metadata.specimen !== specimen || metadata.bradipho_preparation !== 1 || metadata.stage !== stage || metadata.bytes !== statSync(model).size) throw new Error("Incomplete reference");
+      response.setHeader("Content-Type", report ? "application/json; charset=utf-8" : "model/gltf-binary"); response.setHeader("Content-Length", statSync(file).size);
+      const stream = createReadStream(file); stream.on("error", () => response.destroy()); response.once("close", () => stream.destroy()); stream.pipe(response);
+    } catch { response.statusCode = 404; response.end("Prepared reference unavailable."); }
+    return true;
+  }
   const match = path?.match(/^\/api\/dissection\/(imported\/)?stages\/(\d{2}[a-z]?)\/(model\.glb|preview\.glb|preview\.obj|preview\.mtl|preview-texture|boundary\.json|closure\.json|source\.obj|source\.mtl|source-texture)$/);
   const stage = match?.[2];
   if (request.method !== "GET" || (path !== "/api/dissection/stages" && !stage && path !== "/api/dissection/pilot" && path !== "/api/dissection/pilot/model.glb")) return false;

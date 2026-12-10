@@ -8,8 +8,12 @@ export type DissectionStage = DissectionAsset & {
   preview?: DissectionAsset; boundary_url?: string; closure_url?: string;
   closure_model_bytes?: number;
   boundary_model_bytes?: number;
+  visual_closure?: { status: "prepared" | "partial" | "none" | "failed"; closed: number };
 };
-export type DissectionSeries = { id: string; revision: string; stages: DissectionStage[] };
+export type DissectionSeries = { id: string; revision: string; stages: DissectionStage[];
+  name?: string; reference?: boolean; hemisphere?: "right" | "left";
+  attribution?: { label: string; url: string; license: string; licenseUrl: string };
+};
 
 export function dissectionFrame(stages: Pick<DissectionStage, "bounds">[]) {
   if (!stages.length) throw new Error("No dissection stages available.");

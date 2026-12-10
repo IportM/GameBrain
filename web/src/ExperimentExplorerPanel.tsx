@@ -47,7 +47,7 @@ export default function ExperimentExplorerPanel({
             <span>{selected.primaryStructure.name || selected.primaryStructure.acronym || t("Région non renseignée")}</span>
             <small>{selected.transgenicLine || selected.strain || t("Lignée non renseignée")}</small>
           </div>
-          <button type="button" disabled={busy} onClick={onLoad}>
+          <button type="button" data-tour="load-experiment-map" disabled={busy} onClick={onLoad}>
             {busy ? t("Traitement en cours") : t("Charger la carte")}
           </button>
         </div>

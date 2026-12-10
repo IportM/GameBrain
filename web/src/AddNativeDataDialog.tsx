@@ -28,7 +28,7 @@ export default function AddNativeDataDialog({ reference, file, busy, stopping, e
         {items.length > 0 && <details className="native-associated-files"><summary>Attached data ({items.length})</summary>
           <ul>{items.map((item) => <li key={item.id}>{item.name}</li>)}</ul></details>}
         {onKind && <label className="import-image-type"><span>Data type</span>
-          <select value={kind} disabled={busy} onChange={(event) => onKind(event.currentTarget.value as "rgb" | "tractogram" | "fa")}>
+          <select data-tour="attached-data-type" value={kind} disabled={busy} onChange={(event) => onKind(event.currentTarget.value as "rgb" | "tractogram" | "fa")}>
             <option value="rgb">RGB image</option><option value="fa">FA image</option><option value="tractogram">Tractogram (.trk)</option>
           </select></label>}
         <label className="registration-file-picker">

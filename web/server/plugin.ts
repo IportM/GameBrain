@@ -5,6 +5,7 @@ import { createNativeSpaces, MAX_NATIVE_SPACES } from "./nativeSpaces";
 import {
   createWriteStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -623,7 +624,8 @@ export function importApi(
     const nativeManifest = nativeOutput ? resolve(nativeOutput, "manifest.json") : null;
     const sourceData = readConnectivityManifest(manifestPath, connectivityState.experimentId);
     const nativeData = readConnectivityManifest(nativeManifest, connectivityState.experimentId);
-    const nativeReady = Boolean(sourceData && nativeData && nativeConnectivityMatchesSource(nativeData, sourceData));
+    const nativeReady = Boolean(sourceData && nativeData && nativeConnectivityMatchesSource(nativeData, sourceData)
+      && (!viewerManifest()?.native || nativeData.voxel_layout === "ras-native-v1"));
     return {
       ...connectivityState,
       progress: connectivityState.status === "running" ? connectivityProgress.current : null,
@@ -1246,7 +1248,7 @@ export function importApi(
         }
         if (request.url === "/api/session" && request.method === "DELETE") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
-          if (importingImage() || registrationProcess || connectivityProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || nativeRegionsBusy() || measurements.inUse()) {
+          if (tasks.active(nativeRegionWorker) || tasks.stopping || dissectionImport.busy() || importingImage() || registrationProcess || connectivityProcess || nativeConnectivityProcess || modalityProcess || qcProcess || hemisphereProcess || modalityStatus === "uploading" || nativeRegionsBusy() || measurements.inUse()) {
             response.statusCode = 409;
             response.end(JSON.stringify({
               ok: false,
@@ -1255,8 +1257,16 @@ export function importApi(
             return;
           }
           const registrationRoot = resolve(projectRoot, "registration");
-          const safeRoots = [resolve(importsRoot), resolve(connectivityRoot)];
-          if (safeRoots.some((path) => !path.toLocaleLowerCase().startsWith(`${registrationRoot.toLocaleLowerCase()}${sep}`))) {
+          const meshRoot = resolve(projectRoot, "Mesh");
+          const targets = [
+            { path: resolve(importsRoot), parent: registrationRoot },
+            { path: resolve(connectivityRoot), parent: registrationRoot },
+            { path: resolve(meshRoot, "prepared"), parent: meshRoot },
+            { path: resolve(meshRoot, "imports"), parent: meshRoot },
+          ];
+          if (targets.some(({ path, parent }) => !path.toLocaleLowerCase().startsWith(`${parent.toLocaleLowerCase()}${sep}`)
+            || (existsSync(parent) && lstatSync(parent).isSymbolicLink())
+            || (existsSync(path) && lstatSync(path).isSymbolicLink()))) {
             response.statusCode = 500;
             response.end(JSON.stringify({ ok: false, message: "Chemin de réinitialisation invalide" }));
             return;
@@ -1266,7 +1276,8 @@ export function importApi(
             await stopNativeRegionWorker();
             modalityBinaryCache.clear();
             invalidateConnectivityLibrary(connectivityRoot);
-            for (const path of safeRoots) clearDirectory(path);
+            for (const { path } of targets) clearDirectory(path);
+            dissectionImport.reset();
           } catch (error) {
             response.statusCode = 500;
             response.end(JSON.stringify({

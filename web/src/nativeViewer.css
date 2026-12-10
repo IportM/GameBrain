@@ -41,7 +41,11 @@
 .native-slices { display: flex; flex-direction: column; }
 .native-slices header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; font-size: 13px; }
 .native-slices header span { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.native-unit-warning { padding: 8px 16px; margin: 0; color: #dccb81; font-size: 12px; background: #24251e; }
+.native-unit-notice { position: relative; flex: none; color: #dccb81; }
+.native-unit-notice summary { display: grid; place-items: center; width: 26px; height: 26px; list-style: none; border-radius: 3px; cursor: pointer; }
+.native-unit-notice summary::-webkit-details-marker { display: none; }
+.native-unit-notice summary:hover, .native-unit-notice[open] summary { background: #343329; }
+.native-unit-notice p { position: absolute; z-index: 20; right: -80px; top: 28px; width: min(280px, 75vw); padding: 10px 12px; margin: 0; border: 1px solid #827642; border-radius: 4px; background: #24251e; color: #e5dba9; font-size: 12px; line-height: 1.5; box-shadow: 0 3px 12px #0006; }
 .native-plane-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .native-plane-tabs button { border-radius: 0; border: 0; border-bottom: 2px solid transparent; padding: 10px; }
 .native-plane-tabs [aria-selected="true"] { border-bottom-color: var(--ui-accent); background: #263036; }

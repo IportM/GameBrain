@@ -4,13 +4,20 @@ import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Transform } from "node:stream";
-import { normalizeMeshStage, validateMeshFiles, type MeshFile, type MeshTimings } from "../src/dissectionImport";
+import { normalizeMeshStage, validateMeshBatch, validateMeshFiles, type MeshFile, type MeshTimings, type MeshEpochResult } from "../src/dissectionImport";
 import { dissectionFrame } from "../src/dissectionData";
+import { readVisualClosure } from "../src/dissectionBoundary";
 import { createTaskProgress } from "./taskProgress";
 import type { createTaskSupervisor } from "./taskSupervisor";
+import { bradiphoSpecimen, type BradiphoSpecimenId } from "../src/bradiphoSpecimens";
 
-type State = { id: string | null; status: "idle" | "uploading" | "running" | "completed" | "failed"; message: string; logTail: string[]; stage?: string; timings?: MeshTimings };
+type State = { id: string | null; status: "idle" | "uploading" | "running" | "completed" | "failed"; message: string; logTail: string[]; stage?: string; timings?: MeshTimings; epochs?: MeshEpochResult[]; mode?: "closure"; specimen?: BradiphoSpecimenId };
 export const importedDissectionRoot = (root: string) => resolve(root, "Mesh", "imports", "prepared");
+export const referenceDissectionRoot = (root: string, specimen: string = "bradipho-01") => {
+  const definition = bradiphoSpecimen(specimen);
+  if (!definition) throw new Error("Unknown reference specimen");
+  return resolve(root, "Bradipho", "prepared", definition.folder);
+};
 const stageDirectory = (root: string, stage: string) => resolve(root, stage === "01" ? "pilot" : `stages/${stage}`);
 
 export function createDissectionImport(root: string, tasks: ReturnType<typeof createTaskSupervisor>, options: {
@@ -20,6 +27,7 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
   let files: MeshFile[] = [];
   let uploaded = new Set<number>();
   let uploading = false;
+  let generateClosure = true;
   let release: (() => void) | null = null;
   let lease: ReturnType<typeof setTimeout> | null = null;
   let started = 0;
@@ -29,14 +37,17 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
     try {
       const report = resolve(root, "Mesh", "imports", "jobs", state.id, "preparation-timings.json");
       mkdirSync(resolve(report, ".."), { recursive: true });
-      writeFileSync(report + ".part", JSON.stringify({ status: state.status, stage: state.stage, ...state.timings }, null, 2));
+      writeFileSync(report + ".part", JSON.stringify({ status: state.status, stage: state.stage, epochs: state.epochs, ...state.timings }, null, 2));
       renameSync(report + ".part", report);
     } catch { state.logTail = [...state.logTail, "[INFO] Could not save timing report."].slice(-12); }
   };
   const progress = createTaskProgress();
   const busy = () => state.status === "uploading" || state.status === "running";
   const finish = () => { release?.(); release = null; if (lease) clearTimeout(lease); lease = null; };
-  const fail = (message: string) => { state = { ...state, status: "failed", message }; persistTimings(); finish(); };
+  const fail = (message: string) => {
+    state.epochs?.forEach((epoch) => { if (epoch.status === "running") epoch.status = "failed"; });
+    state = { ...state, status: "failed", message }; persistTimings(); finish();
+  };
   const payload = () => ({ ...state, existingStages: existingStages(), progress: busy() ? progress.current : null });
   const source = () => resolve(root, "Mesh", "imports", "jobs", state.id!, "source");
   const refreshLease = () => {
@@ -60,6 +71,80 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
     response.setHeader("Cache-Control", "no-store");
     const send = (code = 200, message?: string) => { response.statusCode = code; response.end(JSON.stringify(message ? { ...payload(), message } : payload())); };
     if (path === "/api/dissection/import/status" && request.method === "GET") { send(); return true; }
+    if (path === "/api/dissection/import/closure" && request.method === "POST") {
+      if (busy() || options.busy() || tasks.stopping) { send(409, "Wait for current imports and calculations to finish."); return true; }
+      const id = randomUUID();
+      state = { id, status: "uploading", message: "Preparing visual closure", logTail: [], mode: "closure" };
+      release = tasks.trackUpload(() => fail("Stopped by user"));
+      refreshLease();
+      progress.reset();
+      try {
+        const parts: Buffer[] = []; let length = 0;
+        for await (const chunk of request) { length += chunk.length; if (length > 32_000) throw new Error("Invalid closure request."); parts.push(Buffer.from(chunk)); }
+        if (state.id !== id || state.status !== "uploading") { send(409); return true; }
+        const selection = JSON.parse(Buffer.concat(parts).toString("utf8"));
+        const definition = bradiphoSpecimen(selection.specimen);
+        const reference = Boolean(definition);
+        if (selection.specimen !== undefined && !reference) throw new Error("Unknown reference specimen.");
+        state.specimen = definition?.id;
+        const selectionEpochs = selection.epochs ?? [selection];
+        if (!Array.isArray(selectionEpochs) || !selectionEpochs.length || selectionEpochs.length > 256) throw new Error("Select between 1 and 256 dissection epochs.");
+        const keys = new Set<string>();
+        const jobs = selectionEpochs.map((entry: { stage?: string; imported?: boolean }) => {
+          const stage = normalizeMeshStage(entry?.stage);
+          if (!stage || (reference ? entry.imported !== undefined : typeof entry.imported !== "boolean")) throw new Error("Select a valid dissection epoch.");
+          const key = `${entry.imported}:${stage}`;
+          if (keys.has(key)) throw new Error("An epoch is listed more than once.");
+          keys.add(key);
+          const folder = stageDirectory(reference ? referenceDissectionRoot(root, definition!.id) : entry.imported ? importedDissectionRoot(root) : resolve(root, "Mesh/prepared"), stage);
+          const metadata = JSON.parse(readFileSync(resolve(folder, "manifest.json"), "utf8"));
+          if (reference && (metadata.specimen !== definition!.id || metadata.bradipho_preparation !== 1)) throw new Error("Reference mesh is not prepared.");
+          if (metadata.stage !== stage || metadata.bytes !== statSync(resolve(folder, "model.glb")).size) throw new Error("Prepared mesh is incomplete.");
+          dissectionFrame([metadata]);
+          let ready = false;
+          try {
+            const closure = resolve(folder, "closure.json");
+            if (statSync(closure).size > 32_000_000) throw new Error("Oversized closure report.");
+            readVisualClosure(JSON.parse(readFileSync(closure, "utf8")), metadata);
+            ready = true;
+          } catch { /* Missing or stale caps must be prepared. */ }
+          return { stage, folder, mesh: metadata.source_file ?? `Epoch ${stage}`, ready };
+        });
+        state.epochs = jobs.map((job) => ({ stage: job.stage, mesh: job.mesh, status: job.ready ? "completed" : "pending" }));
+        state.status = "running";
+        if (lease) clearTimeout(lease); lease = null;
+        const runNext = (from: number) => {
+        const index = jobs.findIndex((job, i) => i >= from && !job.ready);
+        if (index < 0) {
+          state.status = "completed"; state.message = "Visual closures ready for review."; finish(); return;
+        }
+        const { folder, stage } = jobs[index];
+        state.stage = stage;
+        state.epochs![index].status = "running";
+        state.message = `Epoch ${stage} (${index + 1}/${jobs.length}): preparing visual closure`;
+        progress.reset();
+        const child = tasks.spawn(options.python(), [resolve(root, "registration/src/prepare_dissection_all_closures.py"), "--folder", folder, "--stage", stage], {
+          cwd: root, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+        });
+        const log = (chunk: Buffer) => {
+          if (state.id !== id) return;
+          progress.push(chunk);
+          state.logTail = [...state.logTail, ...chunk.toString("utf8").split(/\r?\n/).filter(Boolean)].slice(-12);
+        };
+        child.stdout.on("data", log); child.stderr.on("data", log);
+        child.once("error", (error) => { if (state.id === id) fail(error.message); });
+        child.once("close", (code) => {
+          if (state.id !== id || state.status !== "running") return;
+          if (code !== 0) { fail(state.logTail.at(-1) || "Visual closure could not be prepared."); return; }
+          state.epochs![index].status = "completed";
+          try { runNext(index + 1); } catch (error) { fail(error instanceof Error ? error.message : "Could not prepare visual closure."); }
+        });
+        };
+        runNext(0);
+        send(202);
+      } catch (error) { if (state.id === id) fail(error instanceof Error ? error.message : "Could not prepare visual closure."); send(400); }
+      return true;
+    }
     if (path === "/api/dissection/import/begin" && request.method === "POST") {
       if (busy() || options.busy() || tasks.stopping) { send(409, "Wait for current imports and calculations to finish."); return true; }
       let id: string | null = null;
@@ -73,19 +158,24 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
         refreshLease();
         const parts: Buffer[] = []; let length = 0;
         for await (const chunk of request) {
-          length += chunk.length; if (length > 32_000) throw new Error("File list is too large.");
+          length += chunk.length; if (length > 64_000) throw new Error("File list is too large.");
           parts.push(Buffer.from(chunk));
         }
         if (!busy() || state.id !== id) { send(409); return true; }
         const selection = JSON.parse(Buffer.concat(parts).toString("utf8"));
+        if (selection.visualClosure !== undefined && typeof selection.visualClosure !== "boolean") throw new Error("Invalid visual closure option.");
+        generateClosure = selection.visualClosure !== false;
         if (!Array.isArray(selection.files)) throw new Error("Invalid file selection.");
-        const error = validateMeshFiles(selection.files);
+        const batch = selection.epochs !== undefined;
+        if (batch && (!Array.isArray(selection.epochs) || selection.epochs.some((epoch: unknown) => !epoch || typeof epoch !== "object"))) throw new Error("Invalid epoch list.");
+        const error = batch ? validateMeshBatch(selection.files, selection.epochs, existingStages()) : validateMeshFiles(selection.files);
         if (error) throw new Error(error);
-        const stage = normalizeMeshStage(selection.stage);
-        if (!stage) throw new Error("Enter a stage from 01 to 99, optionally followed by one letter (e.g. 08b).");
+        const stage = normalizeMeshStage(batch ? selection.epochs[0].stage : selection.stage);
+        if (!stage) throw new Error("Enter an epoch from 01 to 99, optionally followed by one letter (e.g. 08b).");
         state.stage = stage;
+        if (batch) state.epochs = selection.epochs.map((epoch: { mesh: string; stage: string }) => ({ mesh: epoch.mesh, stage: normalizeMeshStage(epoch.stage)!, status: "pending" }));
         if (existingStages().includes(stage) || existsSync(stageDirectory(importedDissectionRoot(root), stage))) {
-          fail(`Stage ${stage} already exists. Choose another stage; existing data will not be replaced.`);
+          fail(`Epoch ${stage} already exists. Choose another epoch; existing data will not be replaced.`);
           send(409); return true;
         }
         files = selection.files.map(({ name, size }: MeshFile) => ({ name, size })); uploaded = new Set();
@@ -125,13 +215,15 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
     if (prepare && request.method === "POST") {
       if (state.id !== prepare[1] || state.status !== "uploading" || uploading || uploaded.size !== files.length) { send(409, "Upload all selected files before preparation."); return true; }
       const id = state.id;
-      const preparationStarted = performance.now();
-      try {
-        const output = resolve(source(), "..", "prepared");
+      const runEpoch = (index: number) => {
+        const epoch = state.epochs?.[index];
+        if (epoch) { state.stage = epoch.stage; epoch.status = "running"; }
+        const preparationStarted = performance.now();
+        const output = resolve(source(), "..", "prepared", ...(epoch ? [epoch.stage] : []));
         state.status = "running"; state.message = "Validating associated files";
-        if (lease) clearTimeout(lease); lease = null;
+        progress.reset();
         const child = tasks.spawn(options.python(), [resolve(root, "registration/src/import_dissection_mesh.py"),
-          "--input-dir", source(), "--output", output, "--stage", state.stage!], {
+          "--input-dir", source(), "--output", output, "--stage", state.stage!, ...(epoch ? ["--mesh", epoch.mesh] : []), ...(generateClosure ? ["--visual-closure"] : [])], {
           cwd: root, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
         });
         const log = (chunk: Buffer) => {
@@ -145,15 +237,16 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
         child.once("close", (code) => {
           if (state.id !== id) return;
           if (state.timings) {
-            state.timings.preparation_seconds = Math.max(0, (performance.now() - preparationStarted) / 1000);
+            state.timings.preparation_seconds = (state.timings.preparation_seconds ?? 0) + Math.max(0, (performance.now() - preparationStarted) / 1000);
             try {
               const timingFile = resolve(output, "timings.json");
               if (statSync(timingFile).size > 64_000) throw new Error("Oversized timing report.");
               const report = JSON.parse(readFileSync(timingFile, "utf8"));
               if (report.version !== 1 || !Number.isFinite(report.elapsed_seconds) || report.elapsed_seconds < 0 || !Array.isArray(report.stages)) throw new Error("Invalid timing report.");
-              state.timings.python_seconds = report.elapsed_seconds;
-              state.timings.stages = report.stages.slice(0, 64).filter((entry: { name: string; seconds: number; completed: boolean }) =>
-                entry && typeof entry.name === "string" && entry.name.length <= 160 && Number.isFinite(entry.seconds) && entry.seconds >= 0 && typeof entry.completed === "boolean");
+              state.timings.python_seconds = (state.timings.python_seconds ?? 0) + report.elapsed_seconds;
+              state.timings.stages.push(...report.stages.slice(0, 64).filter((entry: { name: string; seconds: number; completed: boolean }) =>
+                entry && typeof entry.name === "string" && entry.name.length <= 160 && Number.isFinite(entry.seconds) && entry.seconds >= 0 && typeof entry.completed === "boolean")
+                .map((entry: MeshTimings["stages"][number]) => ({ ...entry, name: epoch ? `Epoch ${epoch.stage}: ${entry.name}` : entry.name })));
             } catch { /* Older scripts and forcibly stopped processes may not have a Python report. */ }
           }
           if (state.status !== "running") { persistTimings(); return; }
@@ -164,19 +257,30 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
             if (metadata.version !== 2 || metadata.stage !== state.stage || metadata.bytes !== statSync(resolve(output, "model.glb")).size) throw new Error("Prepared mesh is incomplete.");
             dissectionFrame([metadata]);
             const destination = stageDirectory(importedDissectionRoot(root), state.stage!);
-            if (existsSync(destination)) throw new Error("This stage already exists.");
+            if (existsSync(destination)) throw new Error("This epoch already exists.");
             mkdirSync(resolve(destination, ".."), { recursive: true });
             renameSync(output, destination);
-            state.status = "completed"; state.message = "Dissection surface ready";
-            if (state.timings) state.timings.publication_seconds = Math.max(0, (performance.now() - publicationStarted) / 1000);
+            if (epoch) epoch.status = "completed";
+            if (state.timings) state.timings.publication_seconds = (state.timings.publication_seconds ?? 0) + Math.max(0, (performance.now() - publicationStarted) / 1000);
+            if (state.epochs && index + 1 < state.epochs.length) { persistTimings(); runEpoch(index + 1); return; }
+            state.status = "completed"; state.message = state.epochs ? "All dissection epochs ready" : "Dissection surface ready";
             persistTimings(); finish();
           } catch (error) { fail(error instanceof Error ? error.message : "Could not publish the surface."); }
         });
+      };
+      try {
+        if (lease) clearTimeout(lease); lease = null;
+        runEpoch(0);
         send(202);
       } catch (error) { fail(error instanceof Error ? error.message : "Could not start preparation."); send(500); }
       return true;
     }
     send(404, "Dissection import endpoint unavailable."); return true;
   };
-  return { handle, busy, close: () => { if (busy()) fail("Stopped by user"); else finish(); } };
+  return { handle, busy, reset: () => {
+    if (busy()) throw new Error("Wait for the dissection import to finish.");
+    finish(); files = []; uploaded.clear();
+    state = { id: null, status: "idle", message: "Choose files to import.", logTail: [] };
+    progress.reset();
+  }, close: () => { if (busy()) fail("Stopped by user"); else finish(); } };
 }

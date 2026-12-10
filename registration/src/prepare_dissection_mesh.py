@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import re
+import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +20,7 @@ from dissection_obj import load_full_scene, textured_scene
 def preview_scene(source: Path, image: Image.Image, target: int = 120_000, timings=None):
     import pymeshlab
     meshes = pymeshlab.MeshSet()
-    with measure(timings, "Preview: read OBJ"):
+    with measure(timings, f"Preview: read {source.suffix[1:].upper()}"):
         meshes.load_new_mesh(str(source.resolve()))
         original = meshes.current_mesh()
         bounds = np.array([original.vertex_matrix().min(axis=0), original.vertex_matrix().max(axis=0)])
@@ -33,11 +35,34 @@ def preview_scene(source: Path, image: Image.Image, target: int = 120_000, timin
     return scene, bounds, original_triangles
 
 
+def ply_preview(source, texture, image, timings):
+    # BraDiPho PLY headers retain old photo names. Normalize only a temporary copy.
+    with tempfile.TemporaryDirectory(prefix="gamebrain-ply-") as temporary:
+        folder = Path(temporary)
+        photo = folder / ("texture" + texture.suffix.lower())
+        shutil.copyfile(texture, photo)
+        normalized = folder / "surface.ply"
+        with source.open("rb") as original, normalized.open("wb") as target:
+            for _ in range(256):
+                line = original.readline(8192)
+                if not line or len(line) >= 8192:
+                    raise ValueError("Invalid PLY header.")
+                if line.lower().startswith(b"comment texturefile "):
+                    line = f"comment TextureFile {photo.name}\n".encode("ascii")
+                target.write(line)
+                if line.strip() == b"end_header":
+                    break
+            else:
+                raise ValueError("Oversized PLY header.")
+            shutil.copyfileobj(original, target)
+        return preview_scene(normalized, image, timings=timings)
+
+
 def prepare(source: Path, texture: Path, output: Path, stage: str = "01", preview: bool = False, timings=None) -> dict:
     if not re.fullmatch(r"\d{2}[a-z]?", stage):
         raise ValueError("Invalid dissection stage identifier.")
-    if source.suffix.lower() != ".obj" or texture.suffix.lower() not in (".jpg", ".jpeg", ".png"):
-        raise ValueError("An OBJ and its original JPEG or PNG texture are required.")
+    if source.suffix.lower() not in (".obj", ".ply") or texture.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+        raise ValueError("An OBJ or PLY and its original JPEG or PNG texture are required.")
     if output.resolve() in (source.resolve().parent, texture.resolve().parent):
         raise ValueError("Use a separate output directory, not the original data directory.")
     quality = "Preview" if preview else "Full"
@@ -57,17 +82,25 @@ def prepare(source: Path, texture: Path, output: Path, stage: str = "01", previe
             image.save(encoded, format="JPEG", quality=92)
             jpeg = encoded.getvalue()
             mime = "image/jpeg"
-        scene, source_bounds, source_triangles = preview_scene(source, image, timings=timings)
+        scene, source_bounds, source_triangles = ply_preview(source, texture, image, timings) if source.suffix.lower() == ".ply" else preview_scene(source, image, timings=timings)
     else:
-        print("[INFO] Reading full-resolution OBJ; no simplification", flush=True)
+        print(f"[INFO] Reading full-resolution {source.suffix[1:].upper()}; no simplification", flush=True)
         # OBJ corners can share a position but use different UVs at texture seams.
         # Allow vertex splitting: maintaining the original indexing loses those UVs.
-        scene, reader = load_full_scene(source, image, timings)
+        if source.suffix.lower() == ".ply":
+            with measure(timings, "Full: read PLY"):
+                with source.open("rb") as stream:
+                    data = trimesh.exchange.ply.load_ply(stream, fix_texture=True, skip_materials=True)
+                data.pop("metadata", None)
+                scene = trimesh.Scene(trimesh.Trimesh(**data, process=False))
+                reader = "trimesh-ply"
+        else:
+            scene, reader = load_full_scene(source, image, timings)
         with measure(timings, "Full: compute bounds"):
             source_bounds = scene.bounds
             source_triangles = sum(len(mesh.faces) for mesh in scene.geometry.values())
     if not scene.geometry:
-        raise ValueError("The OBJ contains no surface.")
+        raise ValueError("The model contains no surface.")
     triangles = 0
     max_position_error = 0.0
     with measure(timings, f"{quality}: validate geometry and materials"):

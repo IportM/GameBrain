@@ -6,6 +6,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "doctor": "node scripts/setup.mjs --check",
+    "prepare:bradipho": "node scripts/prepare-bradipho.mjs",
     "test:connectivity": "node --experimental-strip-types --test tests/connectivity-*.test.mjs",
     "test:dissection": "node --test tests/dissection-*.test.mjs",
     "test:workspace": "node --test tests/my-data.test.mjs tests/add-native-data.test.mjs tests/viewer-performance.test.mjs tests/native-spaces.test.mjs",

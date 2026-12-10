@@ -103,7 +103,7 @@ test("stage numbers allow gaps and suffixes, sort correctly and refuse duplicate
   for (const stage of ["8", "08", " 08 "]) {
     const duplicate = await begin(undefined, stage);
     assert.equal(duplicate.code, 409);
-    assert.match(duplicate.body.message, /Stage 08 already exists/);
+    assert.match(duplicate.body.message, /Epoch 08 already exists/);
     assert.deepEqual(readFileSync(existing), original);
   }
   for (const stage of [undefined, "", "0", "00", "100", "../08", "8bb", 8]) {
@@ -129,4 +129,151 @@ test("publication checks the chosen stage again rather than overwriting a compet
   children.at(-1).emit("close", 0);
   assert.equal((await call("/api/dissection/import/status")).body.status, "failed");
   assert.equal(readFileSync(join(destination, "model.glb"), "utf8"), "existing");
+});
+
+test("reset clears completed import state and refuses to reset an active upload", async (t) => {
+  const { api, call, begin, children, writeOutput } = fixture(t);
+  const job = await begin();
+  assert.throws(() => api.reset(), /Wait for the dissection import/);
+  await call(`/api/dissection/import/${job.body.id}/files/0`, "POST", "glb");
+  await call(`/api/dissection/import/${job.body.id}/prepare`, "POST");
+  writeOutput(children.at(-1), "01");
+  children.at(-1).emit("close", 0);
+  assert.equal((await call("/api/dissection/import/status")).body.status, "completed");
+  api.reset();
+  const status = (await call("/api/dissection/import/status")).body;
+  assert.equal(status.status, "idle");
+  assert.equal(status.id, null);
+  assert.equal(status.stage, undefined);
+  assert.equal(status.timings, undefined);
+});
+
+test("a batch uploads once, prepares sequentially, and keeps published epochs when a later one fails", async (t) => {
+  const { root, call, children, writeOutput, api } = fixture(t);
+  const files = ["01.glb", "02.glb", "03.glb"].map((name) => ({ name, size: 3 }));
+  const epochs = files.map((file, i) => ({ mesh: file.name, stage: `0${i + 1}` }));
+  const begin = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files, epochs }));
+  assert.equal(begin.code, 201);
+  for (let i = 0; i < files.length; i++) assert.equal((await call(`/api/dissection/import/${begin.body.id}/files/${i}`, "POST", "glb")).code, 200);
+  assert.equal((await call(`/api/dissection/import/${begin.body.id}/prepare`, "POST")).code, 202);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].args[children[0].args.indexOf("--mesh") + 1], "01.glb");
+  assert.ok(children[0].args.includes("--visual-closure"));
+  writeOutput(children[0], "01"); children[0].emit("close", 0);
+  assert.equal(children.length, 2);
+  assert.equal(children[1].args[children[1].args.indexOf("--mesh") + 1], "02.glb");
+  assert.equal(api.busy(), true);
+  children[1].emit("close", 1);
+  const failed = (await call("/api/dissection/import/status")).body;
+  assert.equal(failed.status, "failed");
+  assert.deepEqual(failed.epochs.map((epoch) => epoch.status), ["completed", "failed", "pending"]);
+  assert.equal(children.length, 2);
+  assert.equal(readFileSync(join(root, "Mesh/imports/prepared/pilot/model.glb"), "utf8"), "glb");
+  assert.equal(existsSync(join(root, "Mesh/imports/prepared/stages/02")), false);
+  assert.equal(api.busy(), false);
+});
+
+test("batch completion retains all epochs, cancellation stops the queue, and duplicate epochs fail before upload", async (t) => {
+  const { call, children, writeOutput, api } = fixture(t);
+  const files = [{ name: "08.glb", size: 3 }, { name: "09.glb", size: 3 }];
+  const epochs = [{ mesh: "08.glb", stage: "08" }, { mesh: "09.glb", stage: "09" }];
+  const bad = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files, epochs: epochs.map((epoch) => ({ ...epoch, stage: "08" })) }));
+  assert.equal(bad.code, 400);
+  const job = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files, epochs }));
+  for (let i = 0; i < files.length; i++) await call(`/api/dissection/import/${job.body.id}/files/${i}`, "POST", "glb");
+  await call(`/api/dissection/import/${job.body.id}/prepare`, "POST");
+  for (let i = 0; i < epochs.length; i++) { writeOutput(children[i], epochs[i].stage); children[i].emit("close", 0); }
+  const status = (await call("/api/dissection/import/status")).body;
+  assert.equal(status.status, "completed");
+  assert.deepEqual(status.epochs.map((epoch) => epoch.status), ["completed", "completed"]);
+  assert.deepEqual(status.existingStages, ["08", "09"]);
+  const retryDuplicate = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files, epochs }));
+  assert.equal(retryDuplicate.code, 400);
+  const next = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files, epochs: [{ ...epochs[0], stage: "10" }, { ...epochs[1], stage: "11" }] }));
+  for (let i = 0; i < files.length; i++) await call(`/api/dissection/import/${next.body.id}/files/${i}`, "POST", "glb");
+  await call(`/api/dissection/import/${next.body.id}/prepare`, "POST");
+  api.close();
+  children.at(-1).emit("close", 0);
+  assert.equal(children.length, 3);
+  assert.equal((await call("/api/dissection/import/status")).body.status, "failed");
+});
+
+test("existing epochs can prepare separate closures under the shared task lock without reimporting a mesh", async (t) => {
+  const { root, call, children, writeOutput, api } = fixture(t);
+  const job = await call("/api/dissection/import/begin", "POST", JSON.stringify({ files: [{ name: "08.glb", size: 3 }], stage: "08", visualClosure: false }));
+  await call(`/api/dissection/import/${job.body.id}/files/0`, "POST", "glb");
+  await call(`/api/dissection/import/${job.body.id}/prepare`, "POST");
+  assert.equal(children[0].args.includes("--visual-closure"), false);
+  writeOutput(children[0], "08"); children[0].emit("close", 0);
+  const original = readFileSync(join(root, "Mesh/imports/prepared/stages/08/model.glb"));
+  const bad = await call("/api/dissection/import/closure", "POST", JSON.stringify({ stage: "../08", imported: true }));
+  assert.equal(bad.code, 400);
+  const start = () => call("/api/dissection/import/closure", "POST", JSON.stringify({ stage: "08", imported: true }));
+  assert.equal((await start()).code, 202);
+  assert.equal((await start()).code, 409);
+  assert.equal(api.busy(), true);
+  assert.ok(children[1].args.includes("--folder"));
+  assert.equal(children[1].args[children[1].args.indexOf("--folder") + 1], join(root, "Mesh/imports/prepared/stages/08"));
+  children[1].emit("close", 0);
+  assert.equal((await call("/api/dissection/import/status")).body.mode, "closure");
+  assert.equal((await call("/api/dissection/import/status")).body.status, "completed");
+  assert.deepEqual(readFileSync(join(root, "Mesh/imports/prepared/stages/08/model.glb")), original);
+});
+
+for (const specimen of ["bradipho-01", "bradipho-02"]) test(`reference closure jobs stay in ${specimen} and preserve all model bytes`, async (t) => {
+  const { root, call, children } = fixture(t);
+  const personal = join(root, "Mesh/prepared/pilot"); mkdirSync(personal, { recursive: true });
+  writeFileSync(join(personal, "model.glb"), "original");
+  const specimenFolder=specimen.replace("bradipho-","spc-");
+  const modelFolders = [join(root, `Bradipho/prepared/${specimenFolder}/pilot`), join(root, `Bradipho/prepared/${specimenFolder}/stages/08`)];
+  for (const [i, folder] of modelFolders.entries()) {
+    mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "model.glb"), "reference");
+    writeFileSync(join(folder, "manifest.json"), JSON.stringify({ version: 2, stage: i ? "08" : "01", bytes: 9,
+      bounds: [[0, 0, 0], [1, 1, 1]], texture_sha256: "synthetic", specimen, bradipho_preparation: 1 }));
+  }
+  for (const body of [
+    { specimen: "../other", epochs: [{ stage: "01" }] },
+    { specimen, epochs: [{ stage: "../01" }] },
+    { specimen, epochs: [{ stage: "01", imported: true }] },
+  ]) assert.equal((await call("/api/dissection/import/closure", "POST", JSON.stringify(body))).code, 400);
+  assert.equal(children.length, 0);
+  const result = await call("/api/dissection/import/closure", "POST", JSON.stringify({ specimen, epochs: [{ stage: "01" }, { stage: "08" }] }));
+  assert.equal(result.code, 202); assert.equal(result.body.specimen, specimen);
+  for (const [i, folder] of modelFolders.entries()) {
+    assert.equal(children[i].args[children[i].args.indexOf("--folder") + 1], folder);
+    children[i].emit("close", 0);
+    assert.equal(readFileSync(join(folder, "model.glb"), "utf8"), "reference");
+  }
+  const status = (await call("/api/dissection/import/status")).body;
+  assert.equal(status.status, "completed"); assert.equal(status.specimen, specimen);
+  assert.equal(readFileSync(join(root, "Mesh/prepared/pilot/model.glb"), "utf8"), "original");
+});
+
+test("fill all epochs skips valid caps and processes the remaining prepared/imported epochs sequentially", async (t) => {
+  const { root, call, children } = fixture(t);
+  const entries = [{ stage: "08", imported: true }, { stage: "09", imported: false }, { stage: "10", imported: true }];
+  const folders = entries.map((entry) => join(root, entry.imported ? "Mesh/imports/prepared/stages" : "Mesh/prepared/stages", entry.stage));
+  for (let i = 0; i < entries.length; i++) {
+    mkdirSync(folders[i], { recursive: true });
+    writeFileSync(join(folders[i], "model.glb"), "glb");
+    writeFileSync(join(folders[i], "manifest.json"), JSON.stringify({ version: 2, stage: entries[i].stage, bytes: 3,
+      bounds: [[0, 0, 0], [1, 1, 1]], texture_sha256: "synthetic", source_file: `epoch-${entries[i].stage}.glb` }));
+  }
+  const closure = join(folders[0], "closure.json");
+  writeFileSync(closure, JSON.stringify({ version: 1, kind: "visual-closure", display_only: true, stage: "08", model_bytes: 3, texture_sha256: "synthetic",
+    surfaces: [{ candidate_id: 1, positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] }] }));
+  const capBytes = readFileSync(closure);
+  const start = () => call("/api/dissection/import/closure", "POST", JSON.stringify({ epochs: entries }));
+  assert.equal((await start()).code, 202);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].args[children[0].args.indexOf("--stage") + 1], "09");
+  assert.deepEqual((await call("/api/dissection/import/status")).body.epochs.map((entry) => entry.status), ["completed", "running", "pending"]);
+  children[0].emit("close", 0);
+  assert.equal(children.length, 2);
+  assert.equal(children[1].args[children[1].args.indexOf("--stage") + 1], "10");
+  children[1].emit("close", 0);
+  assert.equal((await call("/api/dissection/import/status")).body.status, "completed");
+  assert.deepEqual((await call("/api/dissection/import/status")).body.epochs.map((entry) => entry.status), ["completed", "completed", "completed"]);
+  assert.deepEqual(readFileSync(closure), capBytes);
+  for (const folder of folders) assert.equal(readFileSync(join(folder, "model.glb"), "utf8"), "glb");
 });

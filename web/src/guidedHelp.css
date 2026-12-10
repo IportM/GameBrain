@@ -1,0 +1,27 @@
+.help-trigger { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.topbar-heading { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.topbar-heading .help-trigger { width: auto; }
+.help-menu-backdrop { position: fixed; inset: 0; z-index: 3100; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / 45%); }
+.help-menu, .help-step { box-sizing: border-box; border: 1px solid #53636b; border-radius: 6px; background: #1d2327; color: #eef2ef; box-shadow: 0 8px 28px rgb(0 0 0 / 35%); }
+.help-menu { width: min(440px, 100%); max-height: calc(100dvh - 32px); padding: 16px; overflow-y: auto; }
+.help-menu header, .help-step header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.help-menu h2 { display: flex; align-items: center; gap: 8px; font-size: 17px; margin: 0; }
+.help-menu p, .help-step p { font-size: 13px; line-height: 1.55; margin: 12px 0; }
+.help-menu nav { display: grid; margin: 12px 0; }
+.help-menu nav button { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; border-top: 1px solid #38444b; padding: 12px 4px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.help-menu nav button:hover { background: #28353c; }
+.help-menu nav strong { display: block; font-size: 13px; }
+.help-menu nav small { display: block; font-size: 12px; line-height: 1.4; margin-top: 4px; color: #a7b9c3; }
+.help-menu button:focus-visible, .help-step button:focus-visible { outline: 2px solid #71c4da; outline-offset: 3px; }
+.help-target-outline { position: fixed; z-index: 3001; box-sizing: border-box; border: 2px solid #71c4da; border-radius: 4px; pointer-events: none; }
+.help-step { position: fixed; z-index: 3100; max-width: calc(100vw - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 14px; }
+.help-step header > span { min-width: 0; font-size: 11px; line-height: 1.4; color: #afc0c9; }
+.help-step-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.help-step h2 { margin: 10px 0 0; font-size: 15px; line-height: 1.35; }
+.help-step .help-prerequisite { padding: 9px; border-left: 2px solid #debf72; background: #292a23; color: #e3d8b8; font-size: 12px; }
+.help-step-tools { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.help-step-tools > span { min-width: 0; font-size: 11px; line-height: 1.4; color: #afc0c9; }
+.help-step footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-top: 12px; margin-top: 12px; border-top: 1px solid #38444b; }
+.help-step footer .global-reset-button, .help-step footer .registration-button { display: inline-flex; width: auto; justify-content: center; align-items: center; gap: 5px; min-height: 32px; }
+.help-step button:disabled { opacity: .45; cursor: default; }
+.topbar:has(.help-trigger) { gap: 14px; }
