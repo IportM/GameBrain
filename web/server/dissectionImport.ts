@@ -9,6 +9,7 @@ import { dissectionFrame } from "../src/dissectionData";
 import { readVisualClosure } from "../src/dissectionBoundary";
 import { createTaskProgress } from "./taskProgress";
 import type { createTaskSupervisor } from "./taskSupervisor";
+import type { createDiskGuard } from "./resourceLimits";
 import { bradiphoSpecimen, type BradiphoSpecimenId } from "../src/bradiphoSpecimens";
 
 type State = { id: string | null; status: "idle" | "uploading" | "running" | "completed" | "failed"; message: string; logTail: string[]; stage?: string; timings?: MeshTimings; epochs?: MeshEpochResult[]; mode?: "closure"; specimen?: BradiphoSpecimenId };
@@ -22,7 +23,10 @@ const stageDirectory = (root: string, stage: string) => resolve(root, stage === 
 
 export function createDissectionImport(root: string, tasks: ReturnType<typeof createTaskSupervisor>, options: {
   busy: () => boolean; python: () => string;
+  projectRoot?: string; readOnlyReferences?: boolean;
+  disk?: ReturnType<typeof createDiskGuard>;
 }) {
+  const projectRoot = options.projectRoot ?? root;
   let state: State = { id: null, status: "idle", message: "Choose files to import.", logTail: [] };
   let files: MeshFile[] = [];
   let uploaded = new Set<number>();
@@ -48,7 +52,11 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
     state.epochs?.forEach((epoch) => { if (epoch.status === "running") epoch.status = "failed"; });
     state = { ...state, status: "failed", message }; persistTimings(); finish();
   };
-  const payload = () => ({ ...state, existingStages: existingStages(), progress: busy() ? progress.current : null });
+  const payload = () => {
+    const queue = tasks.queueStatus?.();
+    return { ...state, existingStages: existingStages(), progress: busy()
+      ? queue?.waiting && !queue.running ? { label: `Waiting for a compute slot (position ${queue.positions[0]})` } : progress.current : null };
+  };
   const source = () => resolve(root, "Mesh", "imports", "jobs", state.id!, "source");
   const refreshLease = () => {
     if (lease) clearTimeout(lease);
@@ -85,6 +93,7 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
         const selection = JSON.parse(Buffer.concat(parts).toString("utf8"));
         const definition = bradiphoSpecimen(selection.specimen);
         const reference = Boolean(definition);
+        if (reference && options.readOnlyReferences) throw new Error("Reference specimens are read-only. Their visual closures must be prepared by the site administrator.");
         if (selection.specimen !== undefined && !reference) throw new Error("Unknown reference specimen.");
         state.specimen = definition?.id;
         const selectionEpochs = selection.epochs ?? [selection];
@@ -123,8 +132,8 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
         state.epochs![index].status = "running";
         state.message = `Epoch ${stage} (${index + 1}/${jobs.length}): preparing visual closure`;
         progress.reset();
-        const child = tasks.spawn(options.python(), [resolve(root, "registration/src/prepare_dissection_all_closures.py"), "--folder", folder, "--stage", stage], {
-          cwd: root, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+        const child = tasks.spawn(options.python(), [resolve(projectRoot, "registration/src/prepare_dissection_all_closures.py"), "--folder", folder, "--stage", stage], {
+          cwd: projectRoot, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
         });
         const log = (chunk: Buffer) => {
           if (state.id !== id) return;
@@ -192,17 +201,26 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
       const id = state.id;
       const transferStarted = performance.now();
       let bytes = 0;
+      let diskLease: ReturnType<ReturnType<typeof createDiskGuard>["reserve"]> | undefined;
+      let unchecked = 0;
       const counter = new Transform({ transform(chunk, _encoding, done) {
         bytes += chunk.length;
+        unchecked += chunk.length;
+        try { if (unchecked >= 16 * 1024 ** 2) { diskLease?.consume(unchecked); unchecked = 0; } }
+        catch (error) { done(error as Error); return; }
         done(bytes > file.size || state.id !== id || state.status !== "uploading" ? new Error("Upload stopped or exceeded the declared file size.") : null, chunk);
       } });
       const cancel = tasks.trackUpload(() => counter.destroy(new Error("Stopped by user")));
+      const diskTimer = setInterval(() => { try { diskLease?.consume(unchecked); unchecked = 0; } catch (error) { counter.destroy(error as Error); } }, 1000);
+      diskTimer.unref();
       try {
+        diskLease = options.disk?.reserve(file.size);
         await pipeline(request, counter, createWriteStream(resolve(source(), file.name), { flags: "wx" }));
         if (bytes !== file.size || state.status !== "uploading") throw new Error("Incomplete upload.");
         uploaded.add(index); refreshLease(); send();
       } catch (error) { fail(error instanceof Error ? error.message : "File upload failed."); if (!response.destroyed) send(400); }
       finally {
+        clearInterval(diskTimer); diskLease?.release();
         if (state.id === id && state.timings) {
           state.timings.upload_seconds += Math.max(0, (performance.now() - transferStarted) / 1000);
           persistTimings();
@@ -222,9 +240,9 @@ export function createDissectionImport(root: string, tasks: ReturnType<typeof cr
         const output = resolve(source(), "..", "prepared", ...(epoch ? [epoch.stage] : []));
         state.status = "running"; state.message = "Validating associated files";
         progress.reset();
-        const child = tasks.spawn(options.python(), [resolve(root, "registration/src/import_dissection_mesh.py"),
+        const child = tasks.spawn(options.python(), [resolve(projectRoot, "registration/src/import_dissection_mesh.py"),
           "--input-dir", source(), "--output", output, "--stage", state.stage!, ...(epoch ? ["--mesh", epoch.mesh] : []), ...(generateClosure ? ["--visual-closure"] : [])], {
-          cwd: root, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
+          cwd: projectRoot, windowsHide: true, env: { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" },
         });
         const log = (chunk: Buffer) => {
           progress.push(chunk);

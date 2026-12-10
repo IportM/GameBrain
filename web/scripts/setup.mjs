@@ -57,7 +57,8 @@ try {
   if (!checkOnly) {
     console.log(`Installing scientific libraries with ${python}`);
     requireSuccess(run(python, ["-m", "pip", "install", "--upgrade", "pip"]), "Could not update pip.");
-    requireSuccess(run(python, ["-m", "pip", "install", "-r", resolve(root, "registration/requirements-extraction.txt")]),
+    requireSuccess(run(python, ["-m", "pip", "install", "-r", resolve(root, "registration/requirements-extraction.txt"),
+      "-r", resolve(root, "registration/requirements-dissection.txt")]),
       "Library installation failed. Review the pip error above.");
     requireSuccess(run(python, ["-m", "pip", "check"]), "Python dependency conflicts detected.");
   }

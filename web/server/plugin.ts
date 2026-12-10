@@ -18,7 +18,7 @@ import { basename, dirname, extname, resolve, sep } from "node:path";
 import { env as processEnv, platform } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import type { Plugin } from "vite";
+import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   loadConnectivityExperiment,
@@ -27,15 +27,14 @@ import {
   resolveAllenStructure,
   type AllenConnectivityExperiment,
 } from "./allenApi";
-import { isLocalApiRequest } from "./security";
 import { createPythonEnvironment } from "./pythonEnvironment";
 import { createProgressWatchdog } from "./progressWatchdog";
 import { createRegionalMeasurements } from "./regionalMeasurements";
 import { canExportLabelsOnly, invalidateRegistrationResults, readRegistrationResult, registrationMarker } from "./registrationResults";
 import { createTaskSupervisor } from "./taskSupervisor";
-import type { IncomingMessage } from "node:http";
 import type { WriteStream } from "node:fs";
 import { createTaskProgress } from "./taskProgress";
+import type { createDiskGuard } from "./resourceLimits";
 import { CONNECTIVITY_RESOLUTION_UM, downloadedExperiments, hasCurrentConnectivityQuality, invalidateConnectivityLibrary, latestReadyExperiment, nativeConnectivityMatchesSource, publishExperiment, readyExperiment, readConnectivityManifest } from "./connectivityLibrary";
 type ImportStatus = "idle" | "uploading" | "running" | "completed" | "failed";
 type ImportState = {
@@ -71,11 +70,13 @@ type NativeConnectivityState = {
   logTail: string[];
 };
 
-export function importApi(
+export function createWorkspaceApi(
   projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
   environment = createPythonEnvironment(projectRoot),
   tasks = createTaskSupervisor(),
-): Plugin {
+  dataRoot = projectRoot,
+  disk?: ReturnType<typeof createDiskGuard>,
+) {
   let python = processEnv.GAMEBRAIN_PYTHON
     ? resolve(projectRoot, processEnv.GAMEBRAIN_PYTHON)
     : platform === "win32"
@@ -93,9 +94,9 @@ export function importApi(
   const modalityImportScript = resolve(projectRoot, "registration", "src", "prepare_modality_import.py");
   const regionStatisticsScript = resolve(projectRoot, "registration", "src", "compute_region_statistics.py");
   const regionStatisticsExportScript = resolve(projectRoot, "registration", "src", "export_region_statistics.py");
-  const importsRoot = resolve(projectRoot, "registration", "imports");
+  const importsRoot = resolve(dataRoot, "registration", "imports");
   const spaces = createNativeSpaces(importsRoot);
-  const connectivityRoot = resolve(projectRoot, "registration", "connectivity");
+  const connectivityRoot = resolve(dataRoot, "registration", "connectivity");
   const persistExperimentMetadata = (id: number, metadata: AllenConnectivityExperiment | null) => {
     const directory = resolve(connectivityRoot, String(id));
     if (metadata && existsSync(directory)) {
@@ -116,6 +117,8 @@ export function importApi(
     tasks.trackUpload,
   );
   const watchUpload = (request: IncomingMessage, destination: WriteStream, input: string, onStop: () => void) => {
+    try { disk?.watchUpload(request, destination); }
+    catch (error) { queueMicrotask(() => destination.destroy(error instanceof Error ? error : new Error("Disk space check failed."))); }
     let stopped = false;
     const cancel = () => {
       if (stopped) return;
@@ -481,12 +484,16 @@ export function importApi(
   };
   restoreLatestConnectivity(spaces.active()?.experimentId);
 
+  const queueProgress = (child: ChildProcessWithoutNullStreams | null, progress: { label: string } | null) => {
+    const position = child && !child.pid ? tasks.queueStatus?.()?.positions[0] : undefined;
+    return position ? { label: `Waiting for a compute slot (position ${position})` } : progress;
+  };
   const responsePayload = () => ({
     ...state,
     finishedAt: currentOutput && state.status === "completed" && existsSync(resolve(currentOutput, "manifest.json"))
       ? statSync(resolve(currentOutput, "manifest.json")).mtime.toISOString() : state.finishedAt,
     spaceId: currentOutput ? basename(resolve(currentOutput, "..")) : null,
-    progress: state.status === "running" ? importProgress.current : null,
+    progress: state.status === "running" ? queueProgress(process, importProgress.current) : null,
     hasViewerAssets: Boolean(viewerManifest()),
     viewerManifest: viewerManifest(),
   });
@@ -592,14 +599,14 @@ export function importApi(
       .filter(Boolean);
   };
   const modalityResponsePayload = () => ({
-    progress: modalityStatus === "uploading" ? modalityProgress.current : null,
+    progress: modalityStatus === "uploading" ? queueProgress(modalityProcess, modalityProgress.current) : null,
     status: modalityStatus,
     message: modalityMessage,
     modalities: modalityRecords(),
   });
   const registrationResponsePayload = () => ({
     ...registrationState,
-    progress: registrationState.status === "running" ? registrationProgress.current : null,
+    progress: registrationState.status === "running" ? queueProgress(registrationProcess, registrationProgress.current) : null,
     hasNativeAssets: Boolean(publishedRegistration),
     nativeRegionIds: publishedRegistration?.regionIds ?? [],
   });
@@ -628,8 +635,8 @@ export function importApi(
       && (!viewerManifest()?.native || nativeData.voxel_layout === "ras-native-v1"));
     return {
       ...connectivityState,
-      progress: connectivityState.status === "running" ? connectivityProgress.current : null,
-      nativeProgress: nativeConnectivityState.status === "running" ? nativeProgress.current : null,
+      progress: connectivityState.status === "running" ? queueProgress(connectivityProcess, connectivityProgress.current) : null,
+      nativeProgress: nativeConnectivityState.status === "running" ? queueProgress(nativeConnectivityProcess, nativeProgress.current) : null,
       hasViewerAssets: Boolean(sourceData),
       viewerManifest: sourceData,
       nativeStatus: nativeConnectivityState.status === "idle" && nativeReady ? "completed" : nativeConnectivityState.status,
@@ -723,35 +730,47 @@ export function importApi(
     });
   };
 
-  const dissectionImport = createDissectionImport(projectRoot, tasks, {
+  const dissectionImport = createDissectionImport(dataRoot, tasks, {
+    disk,
+    projectRoot, readOnlyReferences: dataRoot !== projectRoot,
     python: () => python,
     busy: () => Boolean(maintenanceMessage) || tasks.active(nativeRegionWorker) || importingImage() || nativeRegionsBusy() || measurements.inUse(),
   });
+  const checkEnvironment = async () => {
+    const report = await environment.check();
+    if (serverClosing) return;
+    if (report.selected) python = report.selected.python;
+    if (report.status === "ready") warmCurrentNativeRegionWorker();
+  };
   return {
-    name: "gamebrain-import-api",
-    async closeBundle() {
+    busy: () => tasks.active(nativeRegionWorker) || nativeRegionsBusy() || measurements.inUse() || dissectionImport.busy(),
+    async close() {
       serverClosing = true;
       dissectionImport.close();
       cancellationGeneration += 1;
       await tasks.stopAll();
+      modalityBinaryCache.clear();
+      invalidateConnectivityLibrary(connectivityRoot);
     },
-    configureServer(server) {
-      const checkEnvironment = async () => {
-        const report = await environment.check();
-        if (report.selected) python = report.selected.python;
-        if (report.status === "ready") warmCurrentNativeRegionWorker();
-      };
-      void checkEnvironment();
-      server.middlewares.use(async (request, response, next) => {
+    start() {
+      const report = environment.getReport();
+      if (report.status === "ready" && report.selected) {
+        python = report.selected.python;
+        warmCurrentNativeRegionWorker();
+      } else void checkEnvironment();
+    },
+    async handle(request: IncomingMessage, response: ServerResponse, next: () => void) {
         const requestGeneration = cancellationGeneration;
-        if (request.url?.startsWith("/api/") && !isLocalApiRequest(request)) {
-          response.statusCode = 403;
-          response.setHeader("Content-Type", "application/json; charset=utf-8");
-          response.end(JSON.stringify({ message: "API locale uniquement" }));
-          return;
+        if (disk && request.method === "POST" && (/^\/api\/(?:import\/(?:start|brain-mask|fa|rgb|tractograms)|modalities\/import)$/.test(request.url ?? "")
+          || request.url?.startsWith("/api/dissection/import/"))) {
+          try { disk.check(Number(request.headers["content-length"] ?? 0)); }
+          catch (error) {
+            response.statusCode = 507; response.setHeader("Content-Type", "application/json; charset=utf-8");
+            response.end(JSON.stringify({ message: error instanceof Error ? error.message : "Disk space check failed." })); return;
+          }
         }
         if (request.url?.startsWith("/api/dissection/import/") && await dissectionImport.handle(request, response)) return;
-        if (serveDissection(request, response, projectRoot)) return;
+        if (serveDissection(request, response, dataRoot, projectRoot)) return;
         if (dissectionImport.busy() && request.url?.startsWith("/api/") && request.method !== "GET" && request.url !== "/api/tasks/cancel") {
           response.statusCode = 409;
           response.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -801,7 +820,7 @@ export function importApi(
         if (request.url === "/api/tasks/status" && request.method === "GET") {
           response.setHeader("Content-Type", "application/json; charset=utf-8");
           response.setHeader("Cache-Control", "no-store");
-          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0 || measurements.inUse(), stopping: tasks.stopping, dissection: dissectionImport.busy() }));
+          response.end(JSON.stringify({ running: tasks.active(nativeRegionWorker) || nativeRegionJobs.size > 0 || measurements.inUse(), stopping: tasks.stopping, dissection: dissectionImport.busy(), queue: tasks.queueStatus?.() ?? null }));
           return;
         }
         if (maintenanceMessage && request.url?.startsWith("/api/") && !(request.method === "GET" && /\/(status|environment)$/.test(request.url))) {
@@ -1140,7 +1159,7 @@ export function importApi(
               return;
             }
             response.setHeader("Content-Type", "application/octet-stream");
-            response.setHeader("Cache-Control", "private, max-age=3600");
+            response.setHeader("Cache-Control", "private, no-store");
             response.setHeader("X-Slice-Width", String(result.width));
             response.setHeader("X-Slice-Height", String(result.height));
             response.end(result.bytes);
@@ -1256,8 +1275,8 @@ export function importApi(
             }));
             return;
           }
-          const registrationRoot = resolve(projectRoot, "registration");
-          const meshRoot = resolve(projectRoot, "Mesh");
+          const registrationRoot = resolve(dataRoot, "registration");
+          const meshRoot = resolve(dataRoot, "Mesh");
           const targets = [
             { path: resolve(importsRoot), parent: registrationRoot },
             { path: resolve(connectivityRoot), parent: registrationRoot },
@@ -1516,7 +1535,9 @@ export function importApi(
           });
           connectivityProcess.stderr.on("data", pushConnectivityLog);
           const activeProcess = connectivityProcess;
-          connectivityWatchdog = createProgressWatchdog({
+          const startWatchdog = () => {
+            if (connectivityProcess !== activeProcess || connectivityState.status !== "running" || serverClosing) return;
+            connectivityWatchdog = createProgressWatchdog({
             idleMs: 5 * 60 * 1000,
             maximumMs: 30 * 60 * 1000,
             onTimeout: (reason) => {
@@ -1532,7 +1553,10 @@ export function importApi(
               };
               activeProcess.kill();
             },
-          });
+            });
+          };
+          if (tasks.queueStatus?.() && !activeProcess.pid) activeProcess.once("spawn", startWatchdog);
+          else startWatchdog();
           let launchError = "";
           activeProcess.once("error", (error) => { launchError = error.message; });
           activeProcess.once("close", (code) => {
@@ -2052,7 +2076,10 @@ export function importApi(
               qcProcess = child;
               child.stdout.resume();
               child.stderr.resume();
-              const timeout = setTimeout(() => child.kill(), 120_000);
+              let timeout: ReturnType<typeof setTimeout> | undefined;
+              const startTimeout = () => { timeout = setTimeout(() => child.kill(), 120_000); };
+              if (tasks.queueStatus?.() && !child.pid) child.once("spawn", startTimeout);
+              else startTimeout();
               const finish = (success: boolean) => { clearTimeout(timeout); done(success); };
               child.once("error", () => finish(false));
               child.once("close", (code) => finish(code === 0));
@@ -2204,7 +2231,6 @@ export function importApi(
           return;
         }
         next();
-      });
     },
   };
 }

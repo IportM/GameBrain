@@ -3,6 +3,7 @@ import importlib
 import json
 from pathlib import Path
 import sys
+from probe_environment import PACKAGES
 
 
 def main() -> None:
@@ -39,10 +40,7 @@ def main() -> None:
     print("[OK] Allen resources and extraction models", flush=True)
     if "--resources-only" in sys.argv:
         return
-    for module in (
-        "numpy", "scipy", "nibabel", "nrrd", "PIL.Image", "skimage.measure",
-        "trimesh", "matplotlib", "ants", "tensorflow", "antspynet",
-    ):
+    for module, _package in PACKAGES:
         importlib.import_module(module)
         print(f"[OK] {module}", flush=True)
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createElement } from "react";
@@ -10,6 +10,11 @@ import { compiledModule } from "./render-module.mjs";
 const { pythonCandidates, createPythonEnvironment } = await import(compiledModule(new URL("../server/pythonEnvironment.ts", import.meta.url)));
 const { EnvironmentStatus } = await import(compiledModule(new URL("../src/EnvironmentGate.tsx", import.meta.url)));
 const windows = process.platform === "win32";
+test("setup installs both imaging and mesh preparation requirements", () => {
+  const setup = readFileSync(new URL("../scripts/setup.mjs", import.meta.url), "utf8");
+  assert.match(setup, /"-r", resolve\(root, "registration\/requirements-extraction\.txt"\)/);
+  assert.match(setup, /"-r", resolve\(root, "registration\/requirements-dissection\.txt"\)/);
+});
 const probe = (python, extra = {}) => ({ python, version: "3.12.4", compatible: true, verified: false,
   checks: [{ module: "ants", package: "antspyx", status: "available" }], resourcesMissing: [], ...extra });
 

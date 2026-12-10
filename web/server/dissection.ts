@@ -67,13 +67,13 @@ function stagesAt(root: string, imported = false, reference: BradiphoSpecimenId 
   });
 }
 
-export function serveDissection(request: IncomingMessage, response: ServerResponse, projectRoot: string) {
-  if (serveBradiphoAnnotations(request, response, projectRoot)) return true;
-  if (serveBradiphoTractography(request, response, projectRoot)) return true;
+export function serveDissection(request: IncomingMessage, response: ServerResponse, projectRoot: string, referenceRoot = projectRoot) {
+  if (serveBradiphoAnnotations(request, response, referenceRoot)) return true;
+  if (serveBradiphoTractography(request, response, referenceRoot)) return true;
   const path = request.url?.split("?")[0];
   if (request.method === "GET" && path === "/api/dissection/specimens") {
     const specimens = BRADIPHO_SPECIMENS.flatMap((definition) => {
-      const stages = stagesAt(projectRoot, false, definition.id);
+      const stages = stagesAt(referenceRoot, false, definition.id);
       return stages.length ? [{ id: definition.id, name: definition.name, reference: true, hemisphere: definition.hemisphere,
         revision: stages.map((entry) => `${entry.stage}:${entry.bytes}:${entry.texture_sha256}:${entry.preview?.bytes ?? 0}:${entry.closure_url ?? ""}:${entry.boundary_url ?? ""}`).join("|"), stages,
         attribution: { label: "BraDiPho - FBK / ASUIT - Vavassori et al. (2025)", url: "https://doi.org/10.1038/s41467-025-64788-y", license: "CC BY-NC-SA 4.0", licenseUrl: "https://creativecommons.org/licenses/by-nc-sa/4.0/" },
@@ -87,7 +87,7 @@ export function serveDissection(request: IncomingMessage, response: ServerRespon
   const referenceAsset = path?.match(/^\/api\/dissection\/reference\/(bradipho-0[12])\/stages\/(\d{2}[a-z]?)\/(model\.glb|preview\.glb|boundary\.json|closure\.json)$/);
   if (request.method === "GET" && referenceAsset) {
     const [, specimen, stage, asset] = referenceAsset;
-    const directory = resolve(referenceDissectionRoot(projectRoot, specimen), folderFor(stage), asset === "preview.glb" ? "preview" : ".");
+    const directory = resolve(referenceDissectionRoot(referenceRoot, specimen), folderFor(stage), asset === "preview.glb" ? "preview" : ".");
     response.setHeader("Cache-Control", "no-store");
     try {
       const report = asset.endsWith(".json");

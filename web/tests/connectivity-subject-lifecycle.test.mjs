@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { runnerImport } from "vite";
 import { experiment } from "./helpers/connectivity-fixture.mjs";
 
-const { module: { importApi } } = await runnerImport(fileURLToPath(new URL("../server/plugin.ts", import.meta.url)), { configFile: false });
+const { module: { createWorkspaceApi } } = await runnerImport(fileURLToPath(new URL("../server/plugin.ts", import.meta.url)), { configFile: false });
 
 const coreManifest = { template: "registration_allen_ccf2017_100um.nii.gz", transform_type: "antsRegistrationSyN[s]" };
 const labelsManifest = { slice_counts: { coronal: 5, sagittal: 7, axial: 3 }, available_regions: [7] };
@@ -53,8 +53,9 @@ async function subjectFixture(t, { warmWorker = false, stop, beforeStart } = {})
   };
   let middleware;
   const restart = async () => {
-    const api = importApi(root, { check: async () => ready, getReport: () => ready }, tasks);
-    api.configureServer({ middlewares: { use(fn) { middleware = fn; } } });
+    const api = createWorkspaceApi(root, { check: async () => ready, getReport: () => ready }, tasks);
+    middleware = api.handle;
+    api.start();
     await Promise.resolve();
   };
   await restart();

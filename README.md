@@ -57,3 +57,9 @@ Ouvrir [http://127.0.0.1:5173/](http://127.0.0.1:5173/) (ou l'adresse annoncée 
 Garder le terminal ouvert ; **Ctrl+C** arrête le site. Pour les lancements suivants, cette étape suffit.
 
 **Option avancée :** pour réutiliser un Python déjà complet sans `setup`, voir les [options Python](registration/README.md).
+
+Les données sont désormais séparées par navigateur : garder ses cookies pour les retrouver.
+Les anciennes données restent sur le disque, sans migration automatique. Voir les [sessions privées](web/server/README.md).
+
+Pour ajouter uniquement les dépendances de dissection manquantes, sans remplacer les versions installées :
+`npx --yes pnpm@10 run setup:dissection` depuis `web`, puis relancer le site.

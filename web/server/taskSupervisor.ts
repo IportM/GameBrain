@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from "node:child_process";
 import { kill, platform } from "node:process";
 
-async function terminateTree(child: ChildProcessWithoutNullStreams) {
+export async function terminateTree(child: ChildProcessWithoutNullStreams) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   let timer: ReturnType<typeof setTimeout>;
   let onClose: () => void;
@@ -34,6 +34,7 @@ export function createTaskSupervisor(launch = spawn, terminate = terminateTree) 
   const uploads = new Set<() => void>();
   let stopping: Promise<void> | null = null;
   return {
+    queueStatus: (): { running: number; waiting: number; positions: number[] } | null => null,
     get stopping() { return stopping !== null; },
     active(exclude?: ChildProcessWithoutNullStreams | null) {
       return uploads.size > 0 || [...children].some((child) => child !== exclude && child.exitCode === null && child.signalCode === null);

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "setup": "node scripts/setup.mjs",
+    "setup:dissection": "node scripts/setup-dissection.mjs",
     "doctor": "node scripts/setup.mjs --check",
     "download:data": "node scripts/download-data.mjs",
     "prepare:bradipho": "node scripts/prepare-bradipho.mjs",
